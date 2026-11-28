@@ -1,0 +1,702 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Acesso (mesmo modelo do Deskflow) ──────────────────────────────────────────
+
+/// ADMIN: tudo, incluindo configurações. GESTOR: vê e age em todos os setores (≈ PCP do
+/// Deskflow). USUARIO: age só no próprio setor e nos liberados em `AcessoSetor`.
+enum Role {
+  ADMIN
+  GESTOR
+  USUARIO
+}
+
+enum NivelAcessoSetor {
+  /// acompanha checklists/pendências do setor, sem agir
+  VISUALIZAR
+  /// preenche checklists e executa ações de pendência no setor
+  EXECUTAR
+}
+
+model User {
+  id           String   @id @default(uuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         Role     @default(USUARIO)
+  jobTitle     String?
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  sectorId String?
+  sector   Sector? @relation(fields: [sectorId], references: [id], onDelete: SetNull)
+
+  acessosSetor          AcessoSetor[]
+  notifications         Notification[]
+  auditLogs             AuditLog[]
+  checklistsCriados     Checklist[]
+  rodadasConcluidas     Rodada[]          @relation("RodadaConcluidaPor")
+  rodadasAssumidas      Rodada[]          @relation("RodadaResponsavel")
+  tramitacoes           Tramitacao[]
+  imagensEnviadas       ImagemChecklist[]
+  alteracoesRegistradas AlteracaoOp[]     @relation("AlteracaoRegistradaPor")
+  alteracoesAssumidas   AlteracaoOp[]     @relation("AlteracaoResponsavel")
+  alteracoesConcluidas  AlteracaoOp[]     @relation("AlteracaoConcluidaPor")
+
+  @@map("users")
+}
+
+// ─── Clientes e aviso ao cliente (iguais ao Deskflow) ───────────────────────────
+
+model Client {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  cnpjCpf     String?
+  address     String?
+  observacoes String?
+
+  contacts   ClientContact[]
+  checklists Checklist[]
+
+  @@map("clients")
+}
+
+/// Uma empresa-cliente pode ter várias pessoas de contato (financeiro, aprovação de arte…).
+/// `isPrimary` marca o contato sugerido no "Avisar cliente".
+model ClientContact {
+  id        String   @id @default(uuid())
+  clientId  String
+  name      String
+  role      String?
+  email     String?
+  phone     String?
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId])
+  @@map("client_contacts")
+}
+
+/// Gatilho de um modelo de mensagem: usado por padrão no aviso de problema (pendência) ou
+/// no aviso de situação do checklist. No máximo um modelo por gatilho.
+enum MessageTemplateTrigger {
+  PROBLEMA
+  SITUACAO
+}
+
+/// Modelo de mensagem (WhatsApp/e-mail). Tokens: {cliente} {op} {situacao} {mensagem}.
+model MessageTemplate {
+  id        String                  @id @default(uuid())
+  name      String
+  content   String
+  trigger   MessageTemplateTrigger?
+  createdAt DateTime                @default(now())
+
+  @@unique([trigger])
+  @@map("message_templates")
+}
+
+/// Configuração única por instalação (id fixo = 1): conta SMTP do "Avisar cliente".
+model AppSettings {
+  id                   Int     @id @default(1)
+  smtpHost             String?
+  smtpPort             Int?
+  smtpSecure           Boolean @default(false)
+  smtpUser             String?
+  smtpPass             String?
+  smtpFrom             String?
+  /// pasta onde o Metrics grava os JDF (`M3Job{OP}.jdf`); vazio = JDF_DIR do .env ou o padrão
+  jdfDir               String?
+  /// quadro de alterações: alteração aguardando há mais que isso fica vermelha
+  alertaAlteracaoHoras Int     @default(3)
+
+  @@map("app_settings")
+}
+
+model Sector {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  description String?
+  order       Int      @default(0)
+  createdAt   DateTime @default(now())
+
+  users   User[]
+  acessos AcessoSetor[]
+
+  modelosPreenchimento Modelo[]     @relation("ModeloSetorPreenchimento")
+  modelosPendencia     Modelo[]     @relation("ModeloSetorPendencia")
+  rodadas              Rodada[]
+  pendenciasNoSetor    Pendencia[]
+  acoesOrigem          AcaoFluxo[]  @relation("AcaoSetorOrigem")
+  acoesDestino         AcaoFluxo[]  @relation("AcaoSetorDestino")
+  tramitacoesDe        Tramitacao[] @relation("TramitacaoSetorDe")
+  tramitacoesPara      Tramitacao[] @relation("TramitacaoSetorPara")
+
+  @@map("sectors")
+}
+
+/// Acesso de um usuário a um setor além do próprio (que é sempre EXECUTAR). Sem linha = sem acesso.
+model AcessoSetor {
+  id       String           @id @default(uuid())
+  userId   String
+  sectorId String
+  nivel    NivelAcessoSetor
+  user     User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sector   Sector           @relation(fields: [sectorId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, sectorId])
+  @@map("acessos_setor")
+}
+
+model Notification {
+  id          String   @id @default(uuid())
+  userId      String
+  checklistId String?
+  type        String
+  message     String
+  read        Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  checklist Checklist? @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read])
+  @@map("notifications")
+}
+
+/// Rastro de quem fez o quê. `actorName`/`entitySnapshot` sobrevivem à exclusão do que descrevem.
+model AuditLog {
+  id             String   @id @default(uuid())
+  actorId        String?
+  actorName      String
+  action         String
+  entityType     String
+  entityId       String?
+  entitySnapshot Json?
+  createdAt      DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ─── Modelos de checklist (dinâmicos, versionados) ──────────────────────────────
+
+/// Os mesmos tipos de item do checklist do Deskflow: Sim/Não, Texto e OK/Problema/N-A.
+/// "Problema" num item STATUS abre a pendência.
+enum TipoItem {
+  BOOLEAN
+  TEXT
+  STATUS
+}
+
+/// Modelo de checklist. `setorPreenchimento` preenche as rodadas; `setorPendencia` recebe a
+/// pendência quando uma rodada fecha com problema (ex.: Pré-impressão preenche, PCP recebe).
+model Modelo {
+  id                   String   @id @default(uuid())
+  nome                 String   @unique
+  descricao            String?
+  setorPreenchimentoId String
+  setorPendenciaId     String
+  ativo                Boolean  @default(true)
+  createdAt            DateTime @default(now())
+
+  setorPreenchimento Sector         @relation("ModeloSetorPreenchimento", fields: [setorPreenchimentoId], references: [id])
+  setorPendencia     Sector         @relation("ModeloSetorPendencia", fields: [setorPendenciaId], references: [id])
+  versoes            ModeloVersao[]
+
+  @@map("modelos")
+}
+
+/// Versão dos itens de um modelo. Enquanto nenhum checklist usa a versão, editar altera no
+/// lugar; depois de usada, editar cria a versão seguinte — checklist antigo nunca muda.
+model ModeloVersao {
+  id       String   @id @default(uuid())
+  modeloId String
+  numero   Int
+  criadaEm DateTime @default(now())
+
+  modelo     Modelo       @relation(fields: [modeloId], references: [id], onDelete: Cascade)
+  itens      ModeloItem[]
+  checklists Checklist[]
+
+  @@unique([modeloId, numero])
+  @@map("modelo_versoes")
+}
+
+model ModeloItem {
+  id       String   @id @default(uuid())
+  versaoId String
+  secao    String?
+  icone    String?
+  rotulo   String
+  tipo     TipoItem @default(STATUS)
+  ordem    Int      @default(0)
+
+  versao    ModeloVersao  @relation(fields: [versaoId], references: [id], onDelete: Cascade)
+  respostas Resposta[]
+  orcados   ValorOrcado[]
+
+  @@index([versaoId])
+  @@map("modelo_itens")
+}
+
+// ─── Checklists, rodadas, respostas ─────────────────────────────────────────────
+
+enum StatusChecklist {
+  /// rodada aberta aguardando preenchimento
+  EM_PREENCHIMENTO
+  /// rodada concluída com problema — há pendência aberta tramitando
+  COM_PENDENCIA
+  APROVADO
+  CANCELADO
+}
+
+model Checklist {
+  id                  String          @id @default(uuid())
+  numero              Int             @unique @default(autoincrement())
+  versaoId            String
+  /// Nº da OP
+  referencia          String
+  clientId            String
+  /// pasta do trabalho na rede (ex. \\servidor\trabalhos\OP123)
+  enderecoRede        String          @default("")
+  /// o que realizar (Banco Mestre SERVICO): prova, prova montada, InSite… — escolhido na recepção
+  servicosIds         String[]        @default([])
+  /// observações da recepção
+  descricao           String?
+  orcamentoNumero     String?
+  orcamentoValor      Decimal?        @db.Decimal(12, 2)
+  status              StatusChecklist @default(EM_PREENCHIMENTO)
+  criadoPorId         String
+  criadoEm            DateTime        @default(now())
+  atualizadoEm        DateTime        @updatedAt
+  /// último aviso ao cliente — evita que outra pessoa avise de novo sem saber
+  lastNotifiedAt      DateTime?
+  lastNotifiedChannel String?
+  /// orçado lido do JDF do Metrics (cópia do momento da leitura — o Metrics regrava o arquivo)
+  orcadoJdf           Json?
+  orcadoLidoEm        DateTime?
+
+  client        Client            @relation(fields: [clientId], references: [id])
+  versao        ModeloVersao      @relation(fields: [versaoId], references: [id])
+  criadoPor     User              @relation(fields: [criadoPorId], references: [id])
+  orcados       ValorOrcado[]
+  rodadas       Rodada[]
+  pendencias    Pendencia[]
+  notifications Notification[]
+  ficha         FichaTecnica?
+  imagens       ImagemChecklist[]
+  alteracoes    AlteracaoOp[]
+
+  @@index([status])
+  @@index([referencia])
+  @@map("checklists")
+}
+
+/// Print colado na OP (ex.: tela do verniz localizado ou do hot stamping) para os outros
+/// setores verem. Fica no banco — vai junto no backup e some com a OP.
+model ImagemChecklist {
+  id           String       @id @default(uuid())
+  checklistId  String
+  checklist    Checklist    @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  /// nome do elemento da ficha (Capa, Miolo…); `null` = da OP em geral
+  elemento     String?
+  legenda      String       @default("")
+  mime         String
+  tamanho      Int
+  dados        Bytes
+  enviadaPorId String
+  enviadaPor   User         @relation(fields: [enviadaPorId], references: [id])
+  /// print de uma alteração do cliente (REVn); null = da OP em geral
+  alteracaoId  String?
+  alteracao    AlteracaoOp? @relation(fields: [alteracaoId], references: [id], onDelete: Cascade)
+  criadaEm     DateTime     @default(now())
+
+  @@index([checklistId])
+  @@map("imagens_checklist")
+}
+
+/// Valor orçado de um item para um checklist. Hoje só guarda o histórico; é onde os dados do
+/// JDF (\\metrics01\Metrics\RunningVersion\Server\bin\JDF) vão entrar para cruzar com o preenchido.
+model ValorOrcado {
+  id          String @id @default(uuid())
+  checklistId String
+  itemId      String
+  valor       String
+
+  checklist Checklist  @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  item      ModeloItem @relation(fields: [itemId], references: [id])
+
+  @@unique([checklistId, itemId])
+  @@map("valores_orcados")
+}
+
+/// Cada preenchimento do checklist. Revisão pedida ou arquivo novo = rodada nova; as
+/// anteriores ficam como histórico.
+model Rodada {
+  id             String    @id @default(uuid())
+  checklistId    String
+  numero         Int
+  setorId        String
+  motivo         String?
+  iniciadaEm     DateTime  @default(now())
+  concluidaEm    DateTime?
+  concluidaPorId String?
+  /// operador que assumiu o preenchimento na fila (null = disponível)
+  responsavelId  String?
+  assumidaEm     DateTime?
+  /// cópia da ficha técnica no momento da conclusão (histórico por rodada)
+  fichaSnapshot  Json?
+
+  checklist    Checklist   @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  setor        Sector      @relation(fields: [setorId], references: [id])
+  concluidaPor User?       @relation("RodadaConcluidaPor", fields: [concluidaPorId], references: [id])
+  responsavel  User?       @relation("RodadaResponsavel", fields: [responsavelId], references: [id], onDelete: SetNull)
+  respostas    Resposta[]
+  pendencias   Pendencia[]
+
+  @@unique([checklistId, numero])
+  @@map("rodadas")
+}
+
+model Resposta {
+  id          String  @id @default(uuid())
+  rodadaId    String
+  itemId      String
+  valor       String  @default("")
+  /// cópia do orçado no momento da conclusão (histórico / JDF)
+  valorOrcado String?
+  /// calculado ao concluir: item STATUS marcado como PROBLEMA
+  problema    Boolean @default(false)
+  /// problema aceito numa pendência (ação "Aceitar divergência" / orçamento alterado)
+  aceito      Boolean @default(false)
+  observacao  String?
+
+  rodada Rodada     @relation(fields: [rodadaId], references: [id], onDelete: Cascade)
+  item   ModeloItem @relation(fields: [itemId], references: [id])
+
+  @@unique([rodadaId, itemId])
+  @@map("respostas")
+}
+
+// ─── Pendências e fluxo entre setores ───────────────────────────────────────────
+
+enum StatusPendencia {
+  /// com o setor atual, esperando uma decisão
+  ABERTA
+  /// setor atual está refazendo o checklist (rodada aberta)
+  EM_REVISAO
+  /// esperando arquivo novo do cliente
+  AGUARDANDO_ARQUIVO
+  RESOLVIDA
+  CANCELADA
+}
+
+/// O que uma ação faz além de mover a pendência. Conjunto fixo (código testado); quais
+/// ações existem, em que setor aparecem e para onde levam é cadastro (`AcaoFluxo`).
+enum EfeitoAcao {
+  /// só encaminha para o setor de destino (status ABERTA)
+  ENCAMINHAR
+  /// abre rodada nova para o setor de destino refazer (status EM_REVISAO)
+  REABRIR_CHECKLIST
+  /// encaminha e marca AGUARDANDO_ARQUIVO
+  AGUARDAR_ARQUIVO
+  /// grava orçamento revisado e passa a aceitar o encontrado como orçado; encaminha (ABERTA)
+  ALTERAR_ORCAMENTO
+  /// aceita os problemas da última rodada e resolve
+  ACEITAR_DIVERGENCIA
+  /// resolve (exige nenhum problema pendente na última rodada)
+  RESOLVER
+  /// cancela a pendência e o checklist
+  CANCELAR
+}
+
+model Pendencia {
+  id             String          @id @default(uuid())
+  checklistId    String
+  rodadaOrigemId String
+  setorAtualId   String
+  status         StatusPendencia @default(ABERTA)
+  motivo         String
+  abertaEm       DateTime        @default(now())
+  atualizadaEm   DateTime        @updatedAt
+  encerradaEm    DateTime?
+
+  checklist    Checklist    @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  rodadaOrigem Rodada       @relation(fields: [rodadaOrigemId], references: [id])
+  setorAtual   Sector       @relation(fields: [setorAtualId], references: [id])
+  tramitacoes  Tramitacao[]
+
+  @@index([setorAtualId, status])
+  @@index([checklistId])
+  @@map("pendencias")
+}
+
+/// Ação disponível numa pendência: aparece para quem executa no `setorOrigem` quando a
+/// pendência está num dos `statusOrigem`. `campos` = campos extras pedidos no formulário,
+/// ex. [{"chave":"orcamentoNumero","rotulo":"Nº orçamento revisado","tipo":"texto","obrigatorio":true}].
+model AcaoFluxo {
+  id              String            @id @default(uuid())
+  nome            String
+  setorOrigemId   String
+  statusOrigem    StatusPendencia[]
+  setorDestinoId  String?
+  efeito          EfeitoAcao
+  exigeComentario Boolean           @default(false)
+  campos          Json              @default("[]")
+  ordem           Int               @default(0)
+  ativo           Boolean           @default(true)
+  cor             String?
+
+  setorOrigem  Sector       @relation("AcaoSetorOrigem", fields: [setorOrigemId], references: [id])
+  setorDestino Sector?      @relation("AcaoSetorDestino", fields: [setorDestinoId], references: [id])
+  tramitacoes  Tramitacao[]
+
+  @@index([setorOrigemId])
+  @@map("acoes_fluxo")
+}
+
+/// Registro imutável de cada passo da pendência (inclusive os automáticos: abertura,
+/// revisão concluída). É a linha do tempo exibida na tela.
+model Tramitacao {
+  id          String           @id @default(uuid())
+  pendenciaId String
+  acaoId      String?
+  /// nome da ação no momento (sobrevive a renomear/desativar a ação)
+  descricao   String
+  autorId     String?
+  autorNome   String
+  setorDeId   String?
+  setorParaId String?
+  statusDe    StatusPendencia?
+  statusPara  StatusPendencia
+  comentario  String?
+  dados       Json?
+  criadaEm    DateTime         @default(now())
+
+  pendencia Pendencia  @relation(fields: [pendenciaId], references: [id], onDelete: Cascade)
+  acao      AcaoFluxo? @relation(fields: [acaoId], references: [id], onDelete: SetNull)
+  autor     User?      @relation(fields: [autorId], references: [id], onDelete: SetNull)
+  setorDe   Sector?    @relation("TramitacaoSetorDe", fields: [setorDeId], references: [id])
+  setorPara Sector?    @relation("TramitacaoSetorPara", fields: [setorParaId], references: [id])
+
+  @@index([pendenciaId])
+  @@map("tramitacoes")
+}
+
+// ─── Ficha técnica (Check-List Pré-Impressão do Deskflow) ───────────────────────
+
+enum MasterDataCategory {
+  COR
+  ENCADERNACAO
+  VERNIZ
+  RELEVO
+  FACA_ESPECIAL
+  /// o que a OP pede: prova Epson, prova montada, aprovação virtual (InSite)…
+  SERVICO
+}
+
+/// Banco mestre: itens reutilizáveis de cor, encadernação, verniz, relevo e faca especial.
+/// Os seletores da ficha criam item na hora; `usageCount` ordena os mais usados primeiro.
+model MasterDataItem {
+  id         String             @id @default(uuid())
+  category   MasterDataCategory
+  name       String
+  colorHex   String?
+  usageCount Int                @default(0)
+  createdAt  DateTime           @default(now())
+
+  @@unique([category, name])
+  @@map("master_data_items")
+}
+
+enum SimNao {
+  SIM
+  NAO
+}
+
+enum RelevoTipo {
+  NENHUM
+  BAIXO
+  ALTO
+}
+
+/// CADERNO = bloco paginado (ex. Miolo); FOLHA = peça de folha única (ex. Capa, Marcador).
+enum TipoElemento {
+  CADERNO
+  FOLHA
+}
+
+/// Ficha técnica da OP — mesmos campos da ficha do Deskflow. Campos *Id referenciam
+/// MasterDataItem de forma leve (sem FK), resolvidos pelo front via /master-data.
+model FichaTecnica {
+  id          String    @id @default(uuid())
+  checklistId String    @unique
+  checklist   Checklist @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+
+  nomeDiretorio      String?
+  formatoAbertoLarg  Float?
+  formatoAbertoAlt   Float?
+  formatoFechadoLarg Float?
+  formatoFechadoAlt  Float?
+  tipoEncadernacaoId String?
+  paginasTotal       Int?
+  tiragem            Int?
+  sangriaMm          Float?
+
+  capaComOrelha  SimNao?
+  orelhaEsquerda String?
+  orelhaDireita  String?
+  pantone        Boolean @default(false)
+
+  verniz           Boolean @default(false)
+  tipoVernizId     String?
+  vernizLocal      String?
+  hotStamping      Boolean @default(false)
+  hotStampingLocal String?
+  brilho           Boolean @default(false)
+  textura          String?
+
+  relevo       RelevoTipo @default(NENHUM)
+  tipoRelevoId String?
+  relevoLocal  String?
+
+  facaEspecial       SimNao?
+  tipoFacaEspecialId String?
+
+  qtdPecas          String?
+  tamanhoAcabamento String?
+
+  modoInsite       Boolean @default(false)
+  modoProvaCor     Boolean @default(false)
+  modoProvaMontada Boolean @default(false)
+  modoPrototipo    Boolean @default(false)
+  modoPPS          Boolean @default(false)
+  provasTubarao    Boolean @default(false)
+
+  ajusteArquivo    String?
+  /// preenchido = problema no arquivo → abre pendência ao concluir
+  problemasArquivo String?
+
+  assinaturaCheckList   String?
+  assinaturaFinalizado  String?
+  assinaturaConferencia String?
+
+  updatedAt DateTime @updatedAt
+
+  elements ElementoFicha[]
+
+  @@map("fichas_tecnicas")
+}
+
+/// Elemento dinâmico da ficha (Capa, Miolo, Marcador, Postal…) — lista livre, criada e
+/// removida por quem preenche. Salvar substitui a lista inteira.
+model ElementoFicha {
+  id      String       @id @default(uuid())
+  fichaId String
+  ficha   FichaTecnica @relation(fields: [fichaId], references: [id], onDelete: Cascade)
+
+  nome  String
+  tipo  TipoElemento @default(FOLHA)
+  order Int          @default(0)
+
+  /// `null` = herda o formato fechado da ficha
+  larguraMm Float?
+  alturaMm  Float?
+  /// `null` = herda a sangria da ficha
+  sangriaMm Float?
+  paginas   Int?
+
+  coresFrenteIds String[]
+  coresVersoIds  String[]
+  observacao     String?
+
+  @@index([fichaId])
+  @@map("elementos_ficha")
+}
+
+// ─── Alterações do cliente (REV1, REV2…) ────────────────────────────────────────
+
+enum StatusAlteracao {
+  RECEBIDA
+  EM_EXECUCAO
+  CONCLUIDA
+  CANCELADA
+  /// o cliente reenviou tudo numa revisão nova
+  SUBSTITUIDA
+}
+
+enum CanalAlteracao {
+  EMAIL
+  WHATSAPP
+  LINK
+  PESSOALMENTE
+  OUTRO
+}
+
+/// Uma revisão pedida pelo cliente depois do checklist. Não mexe no status/fluxo da OP — a OP
+/// aprovada segue em produção (prova de cor, retorno do cliente…) e as alterações correm à parte.
+model AlteracaoOp {
+  id                 String          @id @default(uuid())
+  checklistId        String
+  checklist          Checklist       @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  /// REV n — sequencial por OP
+  numero             Int
+  /// quando o cliente enviou (pode ser registrado depois)
+  recebidaEm         DateTime        @default(now())
+  canal              CanalAlteracao  @default(EMAIL)
+  /// pasta dos arquivos desta revisão
+  enderecoRede       String          @default("")
+  observacao         String?
+  status             StatusAlteracao @default(RECEBIDA)
+  registradaPorId    String
+  registradaPor      User            @relation("AlteracaoRegistradaPor", fields: [registradaPorId], references: [id])
+  responsavelId      String?
+  responsavel        User?           @relation("AlteracaoResponsavel", fields: [responsavelId], references: [id], onDelete: SetNull)
+  assumidaEm         DateTime?
+  concluidaPorId     String?
+  concluidaPor       User?           @relation("AlteracaoConcluidaPor", fields: [concluidaPorId], references: [id], onDelete: SetNull)
+  concluidaEm        DateTime?
+  /// o que o arte-final fez
+  resultado          String?
+  /// por que foi cancelada / substituída
+  motivoEncerramento String?
+  criadaEm           DateTime        @default(now())
+  atualizadaEm       DateTime        @updatedAt
+
+  itens   ItemAlteracao[]
+  imagens ImagemChecklist[]
+
+  @@unique([checklistId, numero])
+  @@index([status])
+  @@map("alteracoes_op")
+}
+
+/// Cada pedido da revisão: página(s) + o que mudar; o arte-final marca feito e anota.
+model ItemAlteracao {
+  id          String      @id @default(uuid())
+  alteracaoId String
+  alteracao   AlteracaoOp @relation(fields: [alteracaoId], references: [id], onDelete: Cascade)
+  ordem       Int         @default(0)
+  /// "5", "12-14", "capa"…
+  paginas     String      @default("")
+  descricao   String
+  feito       Boolean     @default(false)
+  nota        String?
+
+  @@index([alteracaoId])
+  @@map("itens_alteracao")
+}

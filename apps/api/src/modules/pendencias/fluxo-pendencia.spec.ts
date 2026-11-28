@@ -1,0 +1,395 @@
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { NivelAcessoSetor, Role } from '@prisma/client';
+import { PrismaService } from '../../core/prisma/prisma.service';
+import { AcessosService } from '../acessos/acessos.service';
+import { AuditLogService } from '../audit-log/audit-log.service';
+import { MailService } from '../mail/mail.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { RealtimeGateway } from '../realtime/realtime.gateway';
+import { ChecklistsService } from '../checklists/checklists.service';
+import { ModelosService } from '../modelos/modelos.service';
+import { ImagensService } from '../checklists/imagens.service';
+import { OrcadoService } from '../checklists/orcado.service';
+import { jdfExemplo } from '../../test-utils/jdf-exemplo';
+import { promises as fs } from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { PendenciasService } from './pendencias.service';
+import { cenarioFluxo, cleanDatabase, createUser, darAcesso, prisma } from '../../test-utils/db';
+import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
+
+describe('Recepção → fila → preenchimento → pendência entre setores (integração)', () => {
+  const db = prisma as unknown as PrismaService;
+  const realtime = { emitNotification: jest.fn(), emitChecklistAtualizado: jest.fn() } as unknown as RealtimeGateway;
+  const mail = { send: jest.fn() } as unknown as MailService;
+  const auditLog = new AuditLogService(db);
+  const acessos = new AcessosService(db, auditLog);
+  const notifications = new NotificationsService(db, realtime);
+  const pendencias = new PendenciasService(db, acessos, notifications, realtime, auditLog);
+  const checklists = new ChecklistsService(db, acessos, pendencias, auditLog, mail, realtime);
+  const modelos = new ModelosService(db, auditLog);
+  const imagens = new ImagensService(db, auditLog, realtime);
+  const orcado = new OrcadoService(db, auditLog, realtime);
+
+  let c: Awaited<ReturnType<typeof cenarioFluxo>>;
+  let recepcao: AuthenticatedUser;
+  let pre: AuthenticatedUser;
+  let pre2: AuthenticatedUser;
+  let pcp: AuthenticatedUser;
+  let com: AuthenticatedUser;
+
+  beforeEach(async () => {
+    await cleanDatabase();
+    c = await cenarioFluxo();
+    recepcao = await createUser(Role.USUARIO, c.rec.id);
+    pre = await createUser(Role.USUARIO, c.pre.id);
+    pre2 = await createUser(Role.USUARIO, c.pre.id);
+    pcp = await createUser(Role.USUARIO, c.pcp.id);
+    com = await createUser(Role.USUARIO, c.com.id);
+  });
+
+  afterAll(async () => {
+    await cleanDatabase();
+    await prisma.$disconnect();
+  });
+
+  const abrirOp = (op = 'R25001') => checklists.criar({ referencia: op, clientId: c.cliente.id, enderecoRede: `\\\\srv\\trabalhos\\${op}` }, recepcao);
+
+  const respostas = (paginas: string, sangria = 'OK') => [
+    { itemId: c.itens.paginas.id, valor: paginas },
+    { itemId: c.itens.sangria.id, valor: sangria },
+    { itemId: c.itens.prova.id, valor: 'true' },
+    { itemId: c.itens.obs.id, valor: '' },
+  ];
+
+  /** Recepção abre a OP; operador da pré assume na fila e conclui. */
+  async function opConferida(paginas: string, sangria = 'OK', obs = '') {
+    const ck = await abrirOp();
+    await checklists.assumir(ck.id, pre);
+    const r = respostas(paginas, sangria);
+    r[3].valor = obs;
+    await checklists.concluir(ck.id, { respostas: r }, pre);
+    return ck;
+  }
+
+  const pendenciaDe = (checklistId: string) => prisma.pendencia.findFirstOrThrow({ where: { checklistId } });
+
+  it('recepção abre a OP com cliente e endereço de rede; entra na fila da pré-impressão (e não na do PCP)', async () => {
+    const ck = await abrirOp();
+    const fila = await checklists.fila(pre);
+    expect(fila.map((r) => r.checklistId)).toEqual([ck.id]);
+    expect(fila[0].checklist.client.name).toBe(c.cliente.name);
+    expect(fila[0].responsavel).toBeNull();
+    expect(await checklists.fila(pcp)).toEqual([]);
+    expect((await prisma.checklist.findUniqueOrThrow({ where: { id: ck.id } })).enderecoRede).toBe('\\\\srv\\trabalhos\\R25001');
+  });
+
+  it('não deixa abrir duas vezes a mesma OP', async () => {
+    await abrirOp('R1');
+    await expect(abrirOp('r1')).rejects.toThrow(ConflictException);
+  });
+
+  it('operador assume: outro operador não assume nem conclui; devolver à fila libera', async () => {
+    const ck = await abrirOp();
+    await checklists.assumir(ck.id, pre);
+    await expect(checklists.assumir(ck.id, pre2)).rejects.toThrow(/já foi assumido/);
+    await expect(checklists.concluir(ck.id, { respostas: respostas('OK') }, pre2)).rejects.toThrow(ConflictException);
+    await expect(checklists.liberar(ck.id, pre2)).rejects.toThrow(ForbiddenException);
+    await checklists.liberar(ck.id, pre);
+    await checklists.assumir(ck.id, pre2);
+    expect((await checklists.fila(pre))[0].responsavel?.id).toBe(pre2.id);
+  });
+
+  it('quem não executa no setor da fila não assume', async () => {
+    const ck = await abrirOp();
+    await expect(checklists.assumir(ck.id, pcp)).rejects.toThrow(ForbiddenException);
+  });
+
+  it('todos os itens OK/Problema/N-A precisam ser conferidos', async () => {
+    const ck = await abrirOp();
+    await checklists.assumir(ck.id, pre);
+    await expect(checklists.concluir(ck.id, { respostas: [{ itemId: c.itens.paginas.id, valor: 'OK' }] }, pre)).rejects.toThrow(/Sangria/);
+  });
+
+  it('tudo OK → vai automaticamente para o PCP conferir com o orçamento; PCP aprova', async () => {
+    const ck = await opConferida('OK');
+    const pend = await pendenciaDe(ck.id);
+    expect(pend).toMatchObject({ status: 'ABERTA', setorAtualId: c.pcp.id, motivo: 'Checklist concluído — conferir com o orçamento no ERP' });
+    expect((await prisma.checklist.findUniqueOrThrow({ where: { id: ck.id } })).status).toBe('COM_PENDENCIA');
+    await pendencias.executar(pend.id, c.acoes.aceitar.id, {}, pcp);
+    expect((await prisma.checklist.findUniqueOrThrow({ where: { id: ck.id } })).status).toBe('APROVADO');
+  });
+
+  it('não bateu com o orçamento → PCP → Comercial devolve com orçamento alterado → PCP aprova', async () => {
+    const ck = await opConferida('PROBLEMA', 'OK', 'arquivo veio com 28 páginas, orçado 32');
+    let pend = await pendenciaDe(ck.id);
+    expect(pend).toMatchObject({ status: 'ABERTA', setorAtualId: c.pcp.id });
+    expect(pend.motivo).toBe('Problema em: Nº de páginas confere com o orçado — Obs.: Observações: arquivo veio com 28 páginas, orçado 32');
+
+    await expect(pendencias.executar(pend.id, c.acoes.liberar.id, {}, pcp)).rejects.toThrow(BadRequestException);
+    expect(await pendencias.acoesDisponiveis(pend.id, com)).toEqual([]);
+
+    await pendencias.executar(pend.id, c.acoes.comercial.id, { comentario: 'cliente confirma 28' }, pcp);
+    pend = await pendenciaDe(ck.id);
+    expect(pend).toMatchObject({ status: 'ABERTA', setorAtualId: c.com.id });
+
+    await expect(pendencias.executar(pend.id, c.acoes.alterarOrcamento.id, {}, com)).rejects.toThrow(/Nº orçamento/);
+    await pendencias.executar(pend.id, c.acoes.alterarOrcamento.id, { dados: { orcamentoNumero: '1234-B', orcamentoValor: '1.500,00' } }, com);
+    const checklist = await prisma.checklist.findUniqueOrThrow({ where: { id: ck.id } });
+    expect(checklist.orcamentoNumero).toBe('1234-B');
+    expect(Number(checklist.orcamentoValor)).toBe(1500);
+
+    pend = await pendenciaDe(ck.id);
+    expect(pend.setorAtualId).toBe(c.pcp.id);
+    await pendencias.executar(pend.id, c.acoes.aceitar.id, {}, pcp);
+    expect((await pendenciaDe(ck.id)).status).toBe('RESOLVIDA');
+    expect((await prisma.checklist.findUniqueOrThrow({ where: { id: ck.id } })).status).toBe('APROVADO');
+  });
+
+  it('PCP reenvia para a pré (dúvida) → volta à fila (rodada 2, com as respostas anteriores) → concluída volta ao PCP', async () => {
+    const ck = await opConferida('PROBLEMA');
+    const pend = await pendenciaDe(ck.id);
+    await expect(pendencias.executar(pend.id, c.acoes.revisao.id, {}, pcp)).rejects.toThrow(/comentário/);
+    await pendencias.executar(pend.id, c.acoes.revisao.id, { comentario: 'confira as páginas em branco' }, pcp);
+
+    const fila = await checklists.fila(pre2);
+    expect(fila).toHaveLength(1);
+    expect(fila[0]).toMatchObject({ numero: 2, responsavelId: null });
+    const rodada2 = await prisma.rodada.findFirstOrThrow({ where: { checklistId: ck.id, numero: 2 }, include: { respostas: true } });
+    expect(rodada2.respostas.find((r) => r.itemId === c.itens.paginas.id)?.valor).toBe('PROBLEMA');
+
+    await checklists.assumir(ck.id, pre2);
+    await checklists.concluir(ck.id, { respostas: respostas('OK') }, pre2);
+    expect(await pendenciaDe(ck.id)).toMatchObject({ status: 'ABERTA', setorAtualId: c.pcp.id });
+  });
+
+  it('Comercial "virá novo arquivo" → aguarda → "arquivo recebido" reabre → ainda com problema volta ao PCP', async () => {
+    const ck = await opConferida('PROBLEMA');
+    let pend = await pendenciaDe(ck.id);
+    await pendencias.executar(pend.id, c.acoes.comercial.id, {}, pcp);
+    await pendencias.executar(pend.id, c.acoes.novoArquivo.id, { comentario: 'cliente reenvia amanhã' }, com);
+    pend = await pendenciaDe(ck.id);
+    expect(pend).toMatchObject({ status: 'AGUARDANDO_ARQUIVO', setorAtualId: c.pre.id });
+
+    await pendencias.executar(pend.id, c.acoes.arquivoRecebido.id, { dados: { arquivo: 'R25001_v2.pdf' } }, pre);
+    expect((await prisma.rodada.findFirstOrThrow({ where: { checklistId: ck.id, numero: 2 } })).motivo).toContain('R25001_v2.pdf');
+
+    await checklists.assumir(ck.id, pre);
+    await checklists.concluir(ck.id, { respostas: respostas('OK', 'PROBLEMA') }, pre);
+    pend = await pendenciaDe(ck.id);
+    expect(pend).toMatchObject({ status: 'ABERTA', setorAtualId: c.pcp.id });
+    expect(pend.motivo).toContain('Sangria');
+  });
+
+  it('acesso: só VISUALIZAR não age; EXECUTAR em outro setor age; gestor age em tudo', async () => {
+    const ck = await opConferida('PROBLEMA');
+    const pend = await pendenciaDe(ck.id);
+    const visualiza = await createUser(Role.USUARIO, c.com.id);
+    await darAcesso(visualiza.id, c.pcp.id, NivelAcessoSetor.VISUALIZAR);
+    await expect(pendencias.executar(pend.id, c.acoes.comercial.id, {}, visualiza)).rejects.toThrow(ForbiddenException);
+    const gestor = await createUser(Role.GESTOR);
+    await pendencias.executar(pend.id, c.acoes.comercial.id, {}, gestor);
+    expect((await pendenciaDe(ck.id)).setorAtualId).toBe(c.com.id);
+  });
+
+  it('decisão com tela desatualizada é recusada (409)', async () => {
+    const ck = await opConferida('PROBLEMA');
+    const pend = await pendenciaDe(ck.id);
+    const versao = pend.atualizadaEm.toISOString();
+    await pendencias.executar(pend.id, c.acoes.comercial.id, { versao }, pcp);
+    await expect(pendencias.executar(pend.id, c.acoes.novoArquivo.id, { versao }, com)).rejects.toThrow(ConflictException);
+  });
+
+  it('avisar cliente: WhatsApp registra o aviso; e-mail exige contato com e-mail', async () => {
+    const ck = await abrirOp();
+    await checklists.notificarCliente(ck.id, { channel: 'WHATSAPP', message: 'Recebemos sua OP' }, recepcao);
+    expect((await prisma.checklist.findUniqueOrThrow({ where: { id: ck.id } })).lastNotifiedChannel).toBe('WHATSAPP');
+    expect(await checklists.avisosEnviados(ck.id)).toHaveLength(1);
+    await expect(checklists.notificarCliente(ck.id, { channel: 'EMAIL', message: 'Recebemos sua OP' }, recepcao)).rejects.toThrow(/e-mail/);
+  });
+
+  it('ficha técnica com elementos dinâmicos: salva, substitui a lista, e vira cópia na rodada concluída', async () => {
+    const ck = await abrirOp();
+    await checklists.assumir(ck.id, pre);
+    await checklists.salvarFicha(ck.id, { tiragem: 1000, elements: [{ nome: 'Capa', tipo: 'FOLHA' }, { nome: 'Miolo', tipo: 'CADERNO', paginas: 32 }] }, pre);
+    // criar e excluir elementos = reenviar a lista
+    const ficha = await checklists.salvarFicha(ck.id, { elements: [{ nome: 'Miolo', tipo: 'CADERNO', paginas: 32 }, { nome: 'Marcador' }] }, pre);
+    expect(ficha.elements.map((e) => e.nome)).toEqual(['Miolo', 'Marcador']);
+    expect(ficha.tiragem).toBe(1000);
+    // outro operador não mexe na ficha de OP que não é dele
+    await expect(checklists.salvarFicha(ck.id, { tiragem: 1 }, pre2)).rejects.toThrow(ConflictException);
+
+    await checklists.concluir(ck.id, { respostas: respostas('OK') }, pre);
+    const rodada = await prisma.rodada.findFirstOrThrow({ where: { checklistId: ck.id } });
+    expect((rodada.fichaSnapshot as { elements: { nome: string }[] }).elements.map((e) => e.nome)).toEqual(['Miolo', 'Marcador']);
+    // depois de concluída, a ficha não é mais editável
+    await expect(checklists.salvarFicha(ck.id, { tiragem: 2 }, pre)).rejects.toThrow(BadRequestException);
+  });
+
+  it('"Problemas no arquivo" na ficha abre pendência mesmo com a conferência toda OK', async () => {
+    const ck = await abrirOp();
+    await checklists.assumir(ck.id, pre);
+    await checklists.salvarFicha(ck.id, { problemasArquivo: 'fonte não incorporada na capa' }, pre);
+    await checklists.concluir(ck.id, { respostas: respostas('OK') }, pre);
+    const pend = await pendenciaDe(ck.id);
+    expect(pend).toMatchObject({ status: 'ABERTA', setorAtualId: c.pcp.id });
+    expect(pend.motivo).toBe('Problemas no arquivo: fonte não incorporada na capa');
+  });
+
+  it('excluir OP apaga tudo dela (rodadas, ficha, pendência com tramitação)', async () => {
+    const ck = await opConferida('PROBLEMA');
+    await pendencias.executar((await pendenciaDe(ck.id)).id, c.acoes.comercial.id, {}, pcp);
+    const gestor = await createUser(Role.GESTOR);
+    await checklists.excluir(ck.id, gestor);
+    expect(await prisma.checklist.count({ where: { id: ck.id } })).toBe(0);
+    expect(await prisma.pendencia.count()).toBe(0);
+    expect(await prisma.rodada.count()).toBe(0);
+  });
+
+  it('prints colados na OP: qualquer setor anexa e vê; só quem enviou ou Admin/Gestor remove; somem com a OP', async () => {
+    const ck = await opConferida('OK');
+    // PNG 1×1
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const img = await imagens.adicionar(ck.id, { base64: png, legenda: ' Verniz localizado ', elemento: 'Capa' }, pre);
+    expect(img).toMatchObject({ legenda: 'Verniz localizado', elemento: 'Capa', mime: 'image/png', enviadaPor: { id: pre.id } });
+    await imagens.adicionar(ck.id, { base64: png.split(',')[1] }, pcp);
+    expect((await imagens.listar(ck.id)).map((i) => i.enviadaPor.id)).toEqual([pre.id, pcp.id]);
+    expect((await imagens.arquivo(ck.id, img.id)).mime).toBe('image/png');
+
+    // o tipo vem dos bytes: texto disfarçado de imagem é recusado
+    await expect(imagens.adicionar(ck.id, { base64: Buffer.from('<script>').toString('base64') }, pre)).rejects.toThrow(BadRequestException);
+    // outro setor não apaga print alheio; gestor pode
+    await expect(imagens.remover(ck.id, img.id, pcp)).rejects.toThrow(ForbiddenException);
+    await imagens.remover(ck.id, img.id, await createUser(Role.GESTOR));
+    expect(await prisma.imagemChecklist.count()).toBe(1);
+
+    await checklists.excluir(ck.id, await createUser(Role.ADMIN));
+    expect(await prisma.imagemChecklist.count()).toBe(0);
+  });
+
+  it('orçado: lê o M3Job{OP}.jdf da pasta do Metrics e guarda a cópia na OP', async () => {
+    const pasta = await fs.mkdtemp(path.join(os.tmpdir(), 'jdf-'));
+    process.env.JDF_DIR = pasta;
+    try {
+      const ck = await checklists.criar({ referencia: 't10001', clientId: c.cliente.id, enderecoRede: '\\\\srv\\x' }, recepcao);
+      expect((await orcado.obter(ck.id)).orcado).toBeNull();
+      // ainda não existe no Metrics
+      await expect(orcado.buscar(ck.id, pre)).rejects.toThrow(NotFoundException);
+
+      await fs.writeFile(path.join(pasta, 'M3JobT10001.jdf'), jdfExemplo('T10001'));
+      const lido = await orcado.buscar(ck.id, pre);
+      expect(lido.orcado.partes.map((p) => `${p.nome} ${p.paginas}p`)).toEqual(['Capa 4p', 'Miolo 32p', 'Guarda 8p']);
+      expect((await orcado.obter(ck.id)).orcado?.tiragem).toBe(1000);
+
+      // a pasta de Configurações › Geral vale mais que o .env
+      const outra = await fs.mkdtemp(path.join(os.tmpdir(), 'jdf-'));
+      await prisma.appSettings.create({ data: { id: 1, jdfDir: outra } });
+      expect((await orcado.obter(ck.id)).pasta).toBe(outra);
+      await expect(orcado.buscar(ck.id, pre)).rejects.toThrow(NotFoundException);
+      await prisma.appSettings.update({ where: { id: 1 }, data: { jdfDir: null } });
+      await fs.rm(outra, { recursive: true, force: true });
+
+      // arquivo de outra OP com o nome trocado: não aceita
+      await fs.writeFile(path.join(pasta, 'M3JobT10001.jdf'), jdfExemplo('T99999'));
+      await expect(orcado.buscar(ck.id, pre)).rejects.toThrow(/é da OP T99999/);
+
+      // nº de OP que não forma nome de arquivo seguro
+      const estranha = await checklists.criar({ referencia: '..\\x', clientId: c.cliente.id, enderecoRede: '\\\\srv\\x' }, recepcao);
+      await expect(orcado.buscar(estranha.id, pre)).rejects.toThrow(BadRequestException);
+    } finally {
+      delete process.env.JDF_DIR;
+      await fs.rm(pasta, { recursive: true, force: true });
+    }
+  });
+
+  it('corrigir checklist concluído: regrava ficha e respostas sem mexer no fluxo e registra o motivo', async () => {
+    const ck = await abrirOp();
+    await checklists.assumir(ck.id, pre);
+    await checklists.salvarFicha(ck.id, { paginasTotal: 30, elements: [{ nome: 'Miolo', tipo: 'CADERNO', paginas: 30 }] }, pre);
+    // em aberto: corrige pelo preenchimento, não por aqui
+    await expect(checklists.corrigir(ck.id, { ficha: {}, respostas: [], motivo: 'teste' }, pre)).rejects.toThrow(ConflictException);
+    await checklists.concluir(ck.id, { respostas: respostas('PROBLEMA') }, pre);
+    const antes = await pendenciaDe(ck.id);
+
+    const ficha = { paginasTotal: 32, elements: [{ nome: 'Miolo', tipo: 'CADERNO' as const, paginas: 32 }, { nome: 'Capa' }] };
+    // outro setor não corrige a ficha da pré
+    await expect(checklists.corrigir(ck.id, { ficha, respostas: respostas('OK'), motivo: 'contei errado' }, com)).rejects.toThrow(ForbiddenException);
+    // sem motivo útil é barrado no DTO; sem mudança nenhuma, aqui
+    await expect(checklists.corrigir(ck.id, { ficha: { paginasTotal: 30, elements: [{ nome: 'Miolo', tipo: 'CADERNO', paginas: 30 }] }, respostas: respostas('PROBLEMA'), motivo: 'nada' }, pre)).rejects.toThrow(/Nada foi alterado/);
+
+    // colega do mesmo setor corrige
+    await checklists.corrigir(ck.id, { ficha, respostas: respostas('OK'), motivo: 'contei errado as páginas' }, pre2);
+    const rodada = await prisma.rodada.findFirstOrThrow({ where: { checklistId: ck.id }, include: { respostas: true } });
+    expect(rodada.respostas.find((r) => r.itemId === c.itens.paginas.id)).toMatchObject({ valor: 'OK', problema: false });
+    expect((rodada.fichaSnapshot as { paginasTotal: number; elements: { nome: string }[] }).paginasTotal).toBe(32);
+    expect((rodada.fichaSnapshot as { elements: { nome: string }[] }).elements.map((e) => e.nome)).toEqual(['Miolo', 'Capa']);
+
+    // fluxo intacto; a correção aparece na linha do tempo
+    const depois = await pendenciaDe(ck.id);
+    expect({ setor: depois.setorAtualId, status: depois.status }).toEqual({ setor: antes.setorAtualId, status: antes.status });
+    const t = await prisma.tramitacao.findFirstOrThrow({ where: { pendenciaId: depois.id, descricao: { startsWith: 'Checklist corrigido' } } });
+    expect(t.comentario).toBe('contei errado as páginas');
+    expect((t.dados as { alterado: string }).alterado).toBe(`Total de páginas, Elemento Miolo, Elemento Capa incluído, ${c.itens.paginas.rotulo}`);
+
+    // aprovada: só Admin/Gestor
+    await pendencias.executar(depois.id, c.acoes.aceitar.id, {}, pcp);
+    await expect(checklists.corrigir(ck.id, { ficha: { paginasTotal: 33 }, respostas: [], motivo: 'mais uma' }, pre)).rejects.toThrow(ForbiddenException);
+    await checklists.corrigir(ck.id, { ficha: { paginasTotal: 33 }, respostas: [], motivo: 'mais uma' }, await createUser(Role.GESTOR));
+    expect((await prisma.fichaTecnica.findFirstOrThrow({ where: { checklistId: ck.id } })).paginasTotal).toBe(33);
+  });
+
+  it('recepção define o que realizar (Banco Mestre "Serviços / Provas"); quem abriu ou gestão ajusta depois', async () => {
+    const servicos = await prisma.masterDataItem.findMany({ where: { category: 'SERVICO', name: { in: ['Prova Epson', 'Aprovação virtual (InSite)'] } } });
+    expect(servicos).toHaveLength(2);
+    const ids = servicos.map((s) => s.id);
+    const ck = await checklists.criar({ referencia: 'R30001', clientId: c.cliente.id, enderecoRede: '\\\\srv\\x', servicosIds: [...ids, ids[0]] }, recepcao);
+    expect((await prisma.checklist.findUniqueOrThrow({ where: { id: ck.id } })).servicosIds.sort()).toEqual([...ids].sort());
+
+    // item de outra categoria não vale
+    const cor = await prisma.masterDataItem.findFirstOrThrow({ where: { category: 'COR' } });
+    await expect(checklists.criar({ referencia: 'R30002', clientId: c.cliente.id, enderecoRede: '\\\\srv\\x', servicosIds: [cor.id] }, recepcao)).rejects.toThrow(BadRequestException);
+
+    await expect(checklists.alterarServicos(ck.id, [ids[0]], pre)).rejects.toThrow(ForbiddenException);
+    const depois = await checklists.alterarServicos(ck.id, [ids[0]], recepcao);
+    expect(depois.servicosIds).toEqual([ids[0]]);
+  });
+
+  it('excluir checklist (modelo) com OPs exige confirmação e então exclui junto', async () => {
+    await opConferida('PROBLEMA');
+    const admin = await createUser(Role.ADMIN);
+    expect((await modelos.findAll()).find((m) => m.id === c.modelo.id)?.totalOps).toBe(1);
+    await expect(modelos.remove(c.modelo.id, admin)).rejects.toThrow(/1 OP/);
+    await modelos.remove(c.modelo.id, admin, true);
+    expect(await prisma.modelo.count({ where: { id: c.modelo.id } })).toBe(0);
+    expect(await prisma.checklist.count()).toBe(0);
+  });
+
+  it('Comercial devolve ao PCP com condição (lista de opções obrigatória)', async () => {
+    const ck = await opConferida('OK');
+    const pend = await pendenciaDe(ck.id);
+    await pendencias.executar(pend.id, c.acoes.comercial.id, {}, pcp);
+    await expect(pendencias.executar(pend.id, c.acoes.devolverPcp.id, {}, com)).rejects.toThrow(/Condição/);
+    await expect(pendencias.executar(pend.id, c.acoes.devolverPcp.id, { dados: { condicao: 'Qualquer coisa' } }, com)).rejects.toThrow(/opções/);
+    await pendencias.executar(pend.id, c.acoes.devolverPcp.id, { dados: { condicao: 'Alterou orçamento', orcamentoNumero: 'ORC-9' } }, com);
+    expect(await pendenciaDe(ck.id)).toMatchObject({ setorAtualId: c.pcp.id, status: 'ABERTA' });
+    const ultima = await prisma.tramitacao.findFirstOrThrow({ where: { pendenciaId: pend.id }, orderBy: { criadaEm: 'desc' } });
+    expect(ultima.dados).toEqual({ condicao: 'Alterou orçamento', orcamentoNumero: 'ORC-9' });
+    expect((await prisma.checklist.findUniqueOrThrow({ where: { id: ck.id } })).orcamentoNumero).toBe('ORC-9');
+  });
+
+  it('checklist pode ser só a ficha técnica (sem itens de conferência)', async () => {
+    const admin = await createUser(Role.ADMIN);
+    const m = await modelos.create({ nome: 'Só ficha', setorPreenchimentoId: c.pre.id, setorPendenciaId: c.pcp.id, itens: [] }, admin);
+    expect(m.versaoAtual.itens).toEqual([]);
+  });
+
+  it('editar itens de um checklist já usado cria versão nova; o já preenchido não muda', async () => {
+    const ck = await opConferida('OK');
+    const admin = await createUser(Role.ADMIN);
+    const atualizado = await modelos.update(c.modelo.id, { itens: [{ rotulo: 'Item novo', tipo: 'BOOLEAN' }] }, admin);
+    expect(atualizado.versaoAtual.numero).toBe(2);
+    const antigo = await checklists.detalhe(ck.id, admin);
+    expect(antigo.versao.numero).toBe(1);
+    expect(antigo.versao.itens.map((i) => i.rotulo)).toContain('Sangria');
+  });
+});

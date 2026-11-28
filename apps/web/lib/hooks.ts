@@ -1,0 +1,534 @@
+'use client';
+
+import { useEffect } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from './api';
+import { getSocket } from './socket';
+import type { OrcadoDaOp } from './orcado';
+import type {
+  AcaoFluxo,
+  Alteracao,
+  CanalAlteracao,
+  QuadroAlteracoes,
+  FichaTecnica,
+  MasterDataCategory,
+  MasterDataItem,
+  AppSettings,
+  AuditLogEntry,
+  Client,
+  ImagemChecklist,
+  ItemFila,
+  MessageTemplate,
+  MessageTemplateTrigger,
+  ChecklistDetalhe,
+  ChecklistResumo,
+  ManagedUser,
+  Modelo,
+  NivelAcessoSetor,
+  Notification,
+  PendenciaResumo,
+  Role,
+  Sector,
+  SetorRef,
+  StatusChecklist,
+} from './types';
+
+// ─── Tempo real ────────────────────────────────────────────────────────────────
+
+/** Liga o WebSocket uma vez (no AppShell): qualquer checklist/pendência que mudar recarrega
+ * as listas e, se aberto, o próprio checklist — sem polling. */
+export function useTempoReal(ativo: boolean) {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (!ativo) return;
+    const socket = getSocket();
+    function aoAtualizar({ checklistId }: { checklistId: string }) {
+      queryClient.invalidateQueries({ queryKey: ['checklists'] });
+      queryClient.invalidateQueries({ queryKey: ['checklist', checklistId] });
+      queryClient.invalidateQueries({ queryKey: ['pendencias'] });
+      queryClient.invalidateQueries({ queryKey: ['alteracoes'] });
+    }
+    function aoNotificar() {
+      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+    }
+    socket.on('checklist:atualizado', aoAtualizar);
+    socket.on('notification:new', aoNotificar);
+    return () => {
+      socket.off('checklist:atualizado', aoAtualizar);
+      socket.off('notification:new', aoNotificar);
+    };
+  }, [ativo, queryClient]);
+}
+
+// ─── Checklists ────────────────────────────────────────────────────────────────
+
+export function useFila() {
+  return useQuery({ queryKey: ['checklists', 'fila'], queryFn: () => api.get<ItemFila[]>('/checklists/fila'), refetchInterval: 120_000 });
+}
+
+export function useChecklists(filtro: { status?: StatusChecklist | ''; q?: string }) {
+  const qs = new URLSearchParams();
+  if (filtro.status) qs.set('status', filtro.status);
+  if (filtro.q?.trim()) qs.set('q', filtro.q.trim());
+  const query = qs.toString();
+  return useQuery({
+    queryKey: ['checklists', filtro.status, filtro.q],
+    queryFn: () => api.get<ChecklistResumo[]>(`/checklists${query ? `?${query}` : ''}`),
+  });
+}
+
+export function useChecklist(id: string) {
+  return useQuery({ queryKey: ['checklist', id], queryFn: () => api.get<ChecklistDetalhe>(`/checklists/${id}`) });
+}
+
+export interface NovaOp {
+  referencia: string;
+  clientId: string;
+  enderecoRede: string;
+  modeloId?: string;
+  descricao?: string;
+  servicosIds?: string[];
+}
+
+export function useAbrirOp() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (data: NovaOp) => api.post<{ id: string; numero: number; referencia: string }>('/checklists', data),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['checklists'] }),
+  });
+}
+
+/** Assumir / devolver à fila / concluir — invalidam fila e o próprio checklist. */
+function useAcaoChecklist<T>(caminho: (id: string) => string, corpo?: (v: T) => unknown) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...v }: { id: string } & T) => api.post<ChecklistDetalhe>(caminho(id), corpo?.(v as T)),
+    onSettled: (_d, _e, v) => {
+      queryClient.invalidateQueries({ queryKey: ['checklists'] });
+      queryClient.invalidateQueries({ queryKey: ['checklist', v.id] });
+    },
+  });
+}
+
+export const useAssumir = () => useAcaoChecklist<object>((id) => `/checklists/${id}/assumir`);
+export const useLiberar = () => useAcaoChecklist<object>((id) => `/checklists/${id}/liberar`);
+export const useConcluirChecklist = () =>
+  useAcaoChecklist<{ respostas: { itemId: string; valor: string }[] }>((id) => `/checklists/${id}/concluir`, (v) => v);
+
+/** Muda o "o que realizar" da OP (quem abriu, Admin ou Gestor). */
+export function useAlterarServicos(checklistId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (servicosIds: string[]) => api.put<ChecklistDetalhe>(`/checklists/${checklistId}/servicos`, { servicosIds }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['checklists'] });
+      queryClient.invalidateQueries({ queryKey: ['checklist', checklistId] });
+    },
+  });
+}
+
+/** Corrige o checklist já concluído (preenchido errado). */
+export function useCorrigirChecklist() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...dados }: { id: string; ficha: Record<string, unknown>; respostas: { itemId: string; valor: string }[]; motivo: string }) =>
+      api.put<ChecklistDetalhe>(`/checklists/${id}/correcao`, dados),
+    onSettled: (_d, _e, v) => {
+      queryClient.invalidateQueries({ queryKey: ['checklists'] });
+      queryClient.invalidateQueries({ queryKey: ['checklist', v.id] });
+      queryClient.invalidateQueries({ queryKey: ['pendencias'] });
+    },
+  });
+}
+
+export function useNotifyClient() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ checklistId, ...data }: { checklistId: string; channel: 'EMAIL' | 'WHATSAPP'; contactId?: string; subject?: string; message: string }) =>
+      api.post(`/checklists/${checklistId}/notify-client`, data),
+    onSuccess: (_d, v) => {
+      queryClient.invalidateQueries({ queryKey: ['checklist', v.checklistId] });
+      queryClient.invalidateQueries({ queryKey: ['avisos', v.checklistId] });
+    },
+  });
+}
+
+export function useAvisosEnviados(checklistId: string) {
+  return useQuery({ queryKey: ['avisos', checklistId], queryFn: () => api.get<AuditLogEntry[]>(`/checklists/${checklistId}/avisos`) });
+}
+
+export function useSalvarFicha(checklistId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (dados: Record<string, unknown>) => api.put<FichaTecnica>(`/checklists/${checklistId}/ficha`, dados),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['checklist', checklistId] }),
+  });
+}
+
+export function useExcluirChecklist() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.delete(`/checklists/${id}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['checklists'] }),
+  });
+}
+
+// ─── Banco mestre (igual ao Deskflow) ──────────────────────────────────────────
+
+export function useMasterData(category?: MasterDataCategory) {
+  return useQuery({
+    queryKey: ['master-data', category],
+    queryFn: () => api.get<MasterDataItem[]>(`/master-data${category ? `?category=${category}` : ''}`),
+    staleTime: 60_000,
+  });
+}
+
+// ─── Clientes, mensagens e SMTP (iguais ao Deskflow) ───────────────────────────
+
+export function useClients(params: { activeOnly?: boolean } = {}) {
+  return useQuery({
+    queryKey: ['clients', params.activeOnly],
+    queryFn: () => api.get<Client[]>(`/clients${params.activeOnly ? '?activeOnly=true' : ''}`),
+  });
+}
+
+function useMutacaoClientes<T>(fn: (v: T) => Promise<unknown>) {
+  const queryClient = useQueryClient();
+  return useMutation({ mutationFn: fn, onSuccess: () => queryClient.invalidateQueries({ queryKey: ['clients'] }) });
+}
+
+type DadosCliente = { name?: string; cnpjCpf?: string; address?: string; observacoes?: string };
+type DadosContato = { name: string; role?: string; email?: string; phone?: string; isPrimary?: boolean };
+
+export const useCreateClient = () => useMutacaoClientes((d: DadosCliente) => api.post<Client>('/clients', d));
+export const useUpdateClient = () => useMutacaoClientes(({ id, ...d }: DadosCliente & { id: string }) => api.patch<Client>(`/clients/${id}`, d));
+export const useDeactivateClient = () => useMutacaoClientes((id: string) => api.patch(`/clients/${id}/deactivate`));
+export const useReactivateClient = () => useMutacaoClientes((id: string) => api.patch(`/clients/${id}/reactivate`));
+export const useAddClientContact = () =>
+  useMutacaoClientes(({ clientId, ...d }: DadosContato & { clientId: string }) => api.post(`/clients/${clientId}/contacts`, d));
+export const useUpdateClientContact = () =>
+  useMutacaoClientes(({ clientId, id, ...d }: DadosContato & { clientId: string; id: string }) => api.patch(`/clients/${clientId}/contacts/${id}`, d));
+export const useRemoveClientContact = () =>
+  useMutacaoClientes(({ clientId, id }: { clientId: string; id: string }) => api.delete(`/clients/${clientId}/contacts/${id}`));
+
+export function useMessageTemplates() {
+  return useQuery({ queryKey: ['message-templates'], queryFn: () => api.get<MessageTemplate[]>('/message-templates') });
+}
+
+function useMutacaoTemplates<T>(fn: (v: T) => Promise<unknown>) {
+  const queryClient = useQueryClient();
+  return useMutation({ mutationFn: fn, onSuccess: () => queryClient.invalidateQueries({ queryKey: ['message-templates'] }) });
+}
+
+type DadosTemplate = { name: string; content: string; trigger: MessageTemplateTrigger | null };
+
+export const useCreateMessageTemplate = () => useMutacaoTemplates((d: DadosTemplate) => api.post('/message-templates', d));
+export const useUpdateMessageTemplate = () =>
+  useMutacaoTemplates(({ id, ...d }: DadosTemplate & { id: string }) => api.patch(`/message-templates/${id}`, d));
+export const useDeleteMessageTemplate = () => useMutacaoTemplates((id: string) => api.delete(`/message-templates/${id}`));
+
+export function useSettings() {
+  return useQuery({ queryKey: ['settings'], queryFn: () => api.get<AppSettings>('/settings') });
+}
+
+export function useUpdateSettings() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (data: Partial<AppSettings> & { smtpPass?: string }) => api.patch<AppSettings>('/settings', data),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['settings'] }),
+  });
+}
+// ─── Pendências ────────────────────────────────────────────────────────────────
+
+export function usePendencias() {
+  return useQuery({ queryKey: ['pendencias', 'ativas'], queryFn: () => api.get<PendenciaResumo[]>('/pendencias?ativas=true') });
+}
+
+export function useAcoesPendencia(pendenciaId: string | undefined, versao: string | undefined) {
+  return useQuery({
+    // versão na chave: a pendência mudou → as ações disponíveis mudam
+    queryKey: ['pendencias', pendenciaId, 'acoes', versao],
+    queryFn: () => api.get<AcaoFluxo[]>(`/pendencias/${pendenciaId}/acoes`),
+    enabled: !!pendenciaId,
+  });
+}
+
+export function useExecutarAcao(checklistId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ pendenciaId, acaoId, ...body }: { pendenciaId: string; acaoId: string; comentario?: string; dados?: Record<string, string>; versao: string }) =>
+      api.post(`/pendencias/${pendenciaId}/acoes/${acaoId}`, body),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['checklist', checklistId] });
+      queryClient.invalidateQueries({ queryKey: ['pendencias'] });
+    },
+  });
+}
+
+// ─── Modelos e fluxo ───────────────────────────────────────────────────────────
+
+export function useModelos(apenasAtivos = false) {
+  return useQuery({ queryKey: ['modelos', apenasAtivos], queryFn: () => api.get<Modelo[]>(`/modelos${apenasAtivos ? '?ativos=true' : ''}`) });
+}
+
+export type ModeloEnvio = {
+  nome: string;
+  descricao?: string;
+  setorPreenchimentoId: string;
+  setorPendenciaId: string;
+  ativo?: boolean;
+  itens: { rotulo: string; tipo: Modelo['versaoAtual']['itens'][number]['tipo']; secao?: string; ordem: number }[];
+};
+
+export function useRemoverModelo() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, comOps }: { id: string; comOps?: boolean }) => api.delete(`/modelos/${id}${comOps ? '?comOps=true' : ''}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['modelos'] }),
+  });
+}
+
+export function useSalvarModelo() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...data }: Partial<ModeloEnvio> & { id?: string }) =>
+      id ? api.patch<Modelo>(`/modelos/${id}`, data) : api.post<Modelo>('/modelos', data),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['modelos'] }),
+  });
+}
+
+export function useAcoesFluxo() {
+  return useQuery({ queryKey: ['fluxo'], queryFn: () => api.get<AcaoFluxo[]>('/fluxo/acoes') });
+}
+
+export type AcaoEnvio = Omit<AcaoFluxo, 'id' | 'setorOrigem' | 'setorDestino'>;
+
+export function useSalvarAcao() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...data }: Partial<AcaoEnvio> & { id?: string }) =>
+      id ? api.patch<AcaoFluxo>(`/fluxo/acoes/${id}`, data) : api.post<AcaoFluxo>('/fluxo/acoes', data),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['fluxo'] }),
+  });
+}
+
+export function useRemoverAcao() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.delete(`/fluxo/acoes/${id}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['fluxo'] }),
+  });
+}
+
+// ─── Cadastros (iguais ao Deskflow) ────────────────────────────────────────────
+
+export function useSectors() {
+  return useQuery({ queryKey: ['sectors'], queryFn: () => api.get<Sector[]>('/sectors') });
+}
+
+export function useMeusSetores() {
+  return useQuery({
+    queryKey: ['acessos', 'meus-setores'],
+    queryFn: () => api.get<(SetorRef & { nivel: NivelAcessoSetor })[]>('/acessos/meus-setores'),
+  });
+}
+
+export function useUsers() {
+  return useQuery({ queryKey: ['users'], queryFn: () => api.get<ManagedUser[]>('/users') });
+}
+
+type DadosUsuario = { name?: string; email?: string; password?: string; role?: Role; jobTitle?: string; sectorId?: string | null };
+
+export function useCreateUser() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (data: DadosUsuario) => api.post<ManagedUser>('/users', data),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['users'] }),
+  });
+}
+
+export function useUpdateUser() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...data }: DadosUsuario & { id: string }) => api.patch<ManagedUser>(`/users/${id}`, data),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['users'] }),
+  });
+}
+
+export function useDeactivateUser() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.delete<ManagedUser>(`/users/${id}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['users'] }),
+  });
+}
+
+export function useReactivateUser() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.patch<ManagedUser>(`/users/${id}/reactivate`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['users'] }),
+  });
+}
+
+export function useResetUserPassword() {
+  return useMutation({
+    mutationFn: ({ id, password }: { id: string; password: string }) => api.patch(`/users/${id}/reset-password`, { password }),
+  });
+}
+
+export function useChangeOwnPassword() {
+  return useMutation({
+    mutationFn: (data: { currentPassword: string; newPassword: string }) => api.patch('/auth/change-password', data),
+  });
+}
+
+export function useAcessosDoUsuario(userId: string) {
+  return useQuery({
+    queryKey: ['acessos', 'usuario', userId],
+    queryFn: () =>
+      api.get<{ acessoTotal: boolean; sectorId: string | null; acessos: { sectorId: string; nivel: NivelAcessoSetor }[] }>(
+        `/acessos/usuarios/${userId}`,
+      ),
+  });
+}
+
+export function useDefinirAcessos() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ userId, acessos }: { userId: string; acessos: { sectorId: string; nivel: NivelAcessoSetor }[] }) =>
+      api.put(`/acessos/usuarios/${userId}`, { acessos }),
+    onSuccess: (_d, v) => queryClient.invalidateQueries({ queryKey: ['acessos', 'usuario', v.userId] }),
+  });
+}
+
+export function useNotifications() {
+  return useQuery({
+    queryKey: ['notifications'],
+    queryFn: () => api.get<Notification[]>('/notifications'),
+    // chega via WebSocket (notification:new); o refetch é só rede de segurança
+    refetchInterval: 60_000,
+  });
+}
+
+export function useMarkNotificationRead() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.patch(`/notifications/${id}/read`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+  });
+}
+
+export function useMarkAllNotificationsRead() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.patch('/notifications/read-all'),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+  });
+}
+
+export function useAuditLog(params: { skip?: number; take?: number; q?: string } = {}) {
+  const qs = new URLSearchParams();
+  if (params.skip) qs.set('skip', String(params.skip));
+  if (params.take) qs.set('take', String(params.take));
+  if (params.q) qs.set('q', params.q);
+  const query = qs.toString();
+  return useQuery({
+    queryKey: ['audit-log', params.skip, params.take, params.q],
+    queryFn: () => api.get<{ items: AuditLogEntry[]; total: number }>(`/audit-log${query ? `?${query}` : ''}`),
+  });
+}
+
+// ─── Prints colados na OP ────────────────────────────────────────────────────────
+export function useImagens(checklistId: string, alteracaoId?: string) {
+  // dentro de ['checklist', id]: o aviso em tempo real de outra pessoa já atualiza a lista
+  return useQuery({
+    queryKey: ['checklist', checklistId, 'imagens', alteracaoId ?? 'todas'],
+    queryFn: () => api.get<ImagemChecklist[]>(`/checklists/${checklistId}/imagens${alteracaoId ? `?alteracaoId=${alteracaoId}` : ''}`),
+  });
+}
+
+export function useAdicionarImagem(checklistId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (dados: { base64: string; legenda?: string; elemento?: string; alteracaoId?: string }) => api.post<ImagemChecklist>(`/checklists/${checklistId}/imagens`, dados),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['checklist', checklistId, 'imagens'] }),
+  });
+}
+
+export function useRemoverImagem(checklistId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (imagemId: string) => api.delete(`/checklists/${checklistId}/imagens/${imagemId}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['checklist', checklistId, 'imagens'] }),
+  });
+}
+
+// ─── Orçado (JDF do Metrics) ─────────────────────────────────────────────────────
+export function useOrcado(checklistId: string) {
+  return useQuery({ queryKey: ['checklist', checklistId, 'orcado'], queryFn: () => api.get<OrcadoDaOp>(`/checklists/${checklistId}/orcado`) });
+}
+
+export function useBuscarOrcado(checklistId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post<OrcadoDaOp>(`/checklists/${checklistId}/orcado`),
+    onSuccess: (dados) => queryClient.setQueryData(['checklist', checklistId, 'orcado'], dados),
+  });
+}
+
+export function useTestarPastaJdf() {
+  return useMutation({
+    mutationFn: (pasta: string) =>
+      api.post<{ pasta: string; acessivel: boolean; arquivos: number; exemplo: string | null; erro?: string }>('/settings/testar-pasta-jdf', { pasta }),
+  });
+}
+
+// ─── Alterações do cliente (REV1, REV2…) ────────────────────────────────────────
+export function useQuadroAlteracoes() {
+  return useQuery({ queryKey: ['alteracoes', 'quadro'], queryFn: () => api.get<QuadroAlteracoes>('/alteracoes/quadro') });
+}
+
+export function useAlteracoesDaOp(checklistId: string | undefined) {
+  return useQuery({
+    queryKey: ['alteracoes', 'op', checklistId],
+    queryFn: () => api.get<Alteracao[]>(`/checklists/${checklistId}/alteracoes`),
+    enabled: !!checklistId,
+  });
+}
+
+export interface NovaAlteracao {
+  checklistId: string;
+  recebidaEm?: string;
+  canal: CanalAlteracao;
+  enderecoRede?: string;
+  observacao?: string;
+  substituiAnteriores?: boolean;
+  itens: { paginas?: string; descricao: string }[];
+}
+
+export function useRegistrarAlteracao() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (dados: NovaAlteracao) => api.post<Alteracao>('/alteracoes', dados),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['alteracoes'] }),
+  });
+}
+
+type ItemExecucao = { id: string; feito: boolean; nota?: string };
+
+/** Assumir / devolver / salvar progresso / concluir / cancelar uma alteração. */
+export function useAcaoAlteracao() {
+  const queryClient = useQueryClient();
+  const depois = { onSettled: () => queryClient.invalidateQueries({ queryKey: ['alteracoes'] }) };
+  return {
+    assumir: useMutation({ mutationFn: (id: string) => api.post<Alteracao>(`/alteracoes/${id}/assumir`), ...depois }),
+    liberar: useMutation({ mutationFn: (id: string) => api.post<Alteracao>(`/alteracoes/${id}/liberar`), ...depois }),
+    progresso: useMutation({ mutationFn: ({ id, itens }: { id: string; itens: ItemExecucao[] }) => api.put<Alteracao>(`/alteracoes/${id}/progresso`, { itens }), ...depois }),
+    concluir: useMutation({
+      mutationFn: ({ id, ...dados }: { id: string; itens: ItemExecucao[]; resultado: string }) => api.post<Alteracao>(`/alteracoes/${id}/concluir`, dados),
+      ...depois,
+    }),
+    cancelar: useMutation({ mutationFn: ({ id, motivo }: { id: string; motivo: string }) => api.post<Alteracao>(`/alteracoes/${id}/cancelar`, { motivo }), ...depois }),
+  };
+}
