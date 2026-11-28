@@ -1,0 +1,18 @@
+node_modules/
+dist/
+.next/
+coverage/
+
+# segredos — cada instalação (gráfica) tem os seus, nunca versionar
+.env
+.env.local
+.env.test
+.env.production
+
+# backups de banco ficam só na máquina de cada instalação
+apps/api/backups/
+
+# artefatos e sessão autenticada dos testes E2E (Playwright)
+apps/web/e2e/.auth/
+apps/web/playwright-report/
+apps/web/test-results/
