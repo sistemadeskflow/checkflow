@@ -21,6 +21,8 @@ export class UpsertElementoFichaDto {
 
   @ApiPropertyOptional() @IsOptional() @IsNumber() larguraMm?: number;
   @ApiPropertyOptional() @IsOptional() @IsNumber() alturaMm?: number;
+  @ApiPropertyOptional({ description: 'Formato aberto do elemento (vazio = o da ficha)' }) @IsOptional() @IsNumber() abertoLarguraMm?: number;
+  @ApiPropertyOptional() @IsOptional() @IsNumber() abertoAlturaMm?: number;
   @ApiPropertyOptional() @IsOptional() @IsNumber() sangriaMm?: number;
 
   @ApiPropertyOptional() @IsOptional() @IsInt() paginas?: number;

@@ -3,7 +3,10 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { SkipThrottle } from '@nestjs/throttler';
 import { Role } from '@prisma/client';
 import { SettingsService } from './settings.service';
-import { TestarPastaJdfDto, UpdateSettingsDto } from './dto/update-settings.dto';
+import {
+  TestarPastaJdfDto,
+  UpdateSettingsDto,
+} from './dto/update-settings.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -33,7 +36,10 @@ export class SettingsController {
   @Patch()
   @UseGuards(RolesGuard)
   @Roles(Role.ADMIN)
-  update(@Body() dto: UpdateSettingsDto, @CurrentUser() user: AuthenticatedUser) {
+  update(
+    @Body() dto: UpdateSettingsDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
     return this.settingsService.update(dto, user.role);
   }
 }

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import CartaoAlteracao from '@/components/alteracoes/CartaoAlteracao';
 import ExecutarAlteracao from '@/components/alteracoes/ExecutarAlteracao';
+import HistoricoAlteracoes from '@/components/alteracoes/HistoricoAlteracoes';
 import RegistrarAlteracao from '@/components/alteracoes/RegistrarAlteracao';
 import Modal from '@/components/ui/Modal';
 import { nivelAlerta } from '@/lib/alteracoes';
@@ -13,7 +14,7 @@ import type { StatusAlteracao } from '@/lib/types';
 const COLUNAS: { status: StatusAlteracao; titulo: string; icone: string; vazio: string }[] = [
   { status: 'RECEBIDA', titulo: 'Recebidas — aguardando', icone: 'ri-inbox-line', vazio: 'Nenhuma alteração esperando' },
   { status: 'EM_EXECUCAO', titulo: 'Em execução', icone: 'ri-tools-line', vazio: 'Ninguém executando agora' },
-  { status: 'CONCLUIDA', titulo: 'Concluídas (7 dias)', icone: 'ri-checkbox-circle-line', vazio: 'Nada concluído nos últimos 7 dias' },
+  { status: 'CONCLUIDA', titulo: 'Concluídas', icone: 'ri-checkbox-circle-line', vazio: 'Nada concluído nos últimos dias' },
 ];
 
 /** Quadro de alterações do cliente: a pré-impressão assume, executa e descreve o que fez. */
@@ -22,6 +23,7 @@ export default function QuadroAlteracoesPage() {
   const [agora, setAgora] = useState(() => Date.now());
   const [abertaId, setAbertaId] = useState<string | null>(null);
   const [registrando, setRegistrando] = useState(false);
+  const [vendoHistorico, setVendoHistorico] = useState(false);
 
   // o tempo de espera anda sozinho (e o cartão fica vermelho na hora certa)
   useEffect(() => {
@@ -30,6 +32,7 @@ export default function QuadroAlteracoesPage() {
   }, []);
 
   const alertaHoras = data?.alertaHoras ?? 3;
+  const diasConcluidas = data?.diasConcluidas ?? 7;
   const todas = data?.alteracoes ?? [];
   const atrasadas = todas.filter((a) => nivelAlerta(a, agora, alertaHoras) === 'atrasada').length;
   const aberta = todas.find((a) => a.id === abertaId);
@@ -70,6 +73,7 @@ export default function QuadroAlteracoesPage() {
                 <h2 className="text-[12px] font-semibold flex items-center justify-between px-1" style={{ color: 'var(--text-1)' }}>
                   <span>
                     <i className={col.icone} /> {col.titulo}
+                    {col.status === 'CONCLUIDA' && ` (${diasConcluidas} dias)`}
                   </span>
                   <span className="text-[11px] px-1.5 rounded-full" style={{ background: 'var(--bg-1)', color: 'var(--text-3)' }}>
                     {lista.length}
@@ -77,16 +81,28 @@ export default function QuadroAlteracoesPage() {
                 </h2>
                 {lista.length === 0 && (
                   <p className="text-[11px] px-1 py-3 text-center" style={{ color: 'var(--text-3)' }}>
-                    {col.vazio}
+                    {col.status === 'CONCLUIDA' ? `Nada concluído nos últimos ${diasConcluidas} dias` : col.vazio}
                   </p>
                 )}
                 {lista.map((a) => (
                   <CartaoAlteracao key={a.id} a={a} agora={agora} alertaHoras={alertaHoras} onAbrir={() => setAbertaId(a.id)} />
                 ))}
+                {col.status === 'CONCLUIDA' && (
+                  <button
+                    type="button"
+                    onClick={() => setVendoHistorico((v) => !v)}
+                    className="w-full text-[11px] py-1.5 rounded-md"
+                    style={{ color: 'var(--accent)', border: '1px dashed var(--border)' }}
+                  >
+                    <i className="ri-history-line" /> {vendoHistorico ? 'Fechar histórico' : 'Ver mais antigas / filtrar'}
+                  </button>
+                )}
               </section>
             );
           })}
         </div>
+
+        {vendoHistorico && <HistoricoAlteracoes />}
       </div>
 
       {aberta && <ExecutarAlteracao key={`${aberta.id}-${aberta.status}`} alteracao={aberta} onClose={() => setAbertaId(null)} />}

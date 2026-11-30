@@ -9,7 +9,9 @@ import { RealtimeGateway } from '../realtime/realtime.gateway';
 import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 import { abrirRodada } from './dominio/rodadas';
 import { avaliar } from './dominio/avaliacao';
-import { diferencasFicha } from './dominio/ficha-diff';
+import { diferencasFicha, mudancasFicha, textoResposta, type Mudanca } from './dominio/ficha-diff';
+import { montarPastaTrabalho } from './dominio/pasta-trabalho';
+import { resolverPastaReal } from './dominio/pasta-real';
 import { ConcluirRodadaDto, CorrigirChecklistDto, CreateChecklistDto, NotifyClientDto } from './dto/checklist.dto';
 import { UpsertFichaDto } from './dto/ficha.dto';
 
@@ -84,6 +86,7 @@ export class ChecklistsService {
           orderBy: { numero: 'asc' },
           include: { setor: SETOR, concluidaPor: PESSOA, responsavel: PESSOA, respostas: true },
         },
+        correcoes: { orderBy: { criadaEm: 'desc' } },
         pendencias: {
           orderBy: { abertaEm: 'asc' },
           include: {
@@ -103,7 +106,7 @@ export class ChecklistsService {
       !aberta &&
       !!ultima &&
       checklist.status !== StatusChecklist.CANCELADO &&
-      (gestao || (checklist.status !== StatusChecklist.APROVADO && (await this.acessos.nivel(user, ultima.setorId)) === 'EXECUTAR'));
+      (gestao || (await this.acessos.nivel(user, ultima.setorId)) === 'EXECUTAR');
     return { ...checklist, podePreencher, podeCorrigir };
   }
 
@@ -118,6 +121,15 @@ export class ChecklistsService {
     });
     if (existente) throw new ConflictException(`Já existe checklist para a OP ${existente.referencia} (#${existente.numero})`);
     const servicosIds = await this.validarServicos(dto.servicosIds);
+    // em branco: pasta-base de Configurações › Geral + nº da OP. Endereço montado pela pasta-base
+    // (em branco ou igual ao que a tela sugeriu) vira a pasta real: Jobs\P26657 → Jobs\P26657_CATALOGO INPOL
+    const settings = await this.prisma.appSettings.findUnique({ where: { id: 1 }, select: { pastaTrabalhos: true } });
+    const montado = montarPastaTrabalho(settings?.pastaTrabalhos, referencia);
+    let enderecoRede = dto.enderecoRede?.trim() || montado;
+    if (montado && enderecoRede.toLowerCase() === montado.toLowerCase()) enderecoRede = await resolverPastaReal(montado);
+    if (enderecoRede.length < 3) {
+      throw new BadRequestException('Informe o endereço de rede — ou cadastre a pasta-base dos trabalhos em Configurações › Geral');
+    }
 
     const checklist = await this.prisma.$transaction(async (tx) => {
       const criado = await tx.checklist.create({
@@ -125,7 +137,7 @@ export class ChecklistsService {
           versaoId: modelo.versoes[0].id,
           referencia,
           clientId: cliente.id,
-          enderecoRede: dto.enderecoRede.trim(),
+          enderecoRede,
           descricao: dto.descricao?.trim() || null,
           servicosIds,
           criadoPorId: user.id,
@@ -304,6 +316,8 @@ export class ChecklistsService {
           order: index,
           larguraMm: el.larguraMm,
           alturaMm: el.alturaMm,
+          abertoLarguraMm: el.abertoLarguraMm,
+          abertoAlturaMm: el.abertoAlturaMm,
           sangriaMm: el.sangriaMm,
           paginas: el.paginas,
           coresFrenteIds: el.coresFrenteIds ?? [],
@@ -336,8 +350,8 @@ export class ChecklistsService {
     }
     const rodada = checklist.rodadas[0];
     if (!rodada) throw new BadRequestException('Checklist ainda não foi preenchido');
+    // operador do setor que preencheu corrige (inclusive OP aprovada); o histórico guarda o que havia antes
     const gestao = user.role === Role.ADMIN || user.role === Role.GESTOR;
-    if (checklist.status === StatusChecklist.APROVADO && !gestao) throw new ForbiddenException('OP já aprovada: só Admin ou Gestor corrige');
     if (!gestao) await this.acessos.exigir(user, rodada.setorId);
 
     const recebido = new Map(dto.respostas.map((r) => [r.itemId, r.valor]));
@@ -346,6 +360,7 @@ export class ChecklistsService {
     }
 
     const alteracoes: string[] = [];
+    const mudancas: Mudanca[] = [];
     await this.prisma.$transaction(async (tx) => {
       const faltando: string[] = [];
       for (const r of [...rodada.respostas].sort((a, b) => a.item.ordem - b.item.ordem)) {
@@ -354,6 +369,7 @@ export class ChecklistsService {
         if (!conferido) faltando.push(r.item.rotulo);
         if (valor === r.valor) continue;
         alteracoes.push(r.item.rotulo);
+        mudancas.push({ campo: `Conferência — ${r.item.rotulo}`, de: textoResposta(r.valor), para: textoResposta(valor) });
         // a resposta mudou: o "aceito" de uma divergência antiga não vale mais
         await tx.resposta.update({ where: { id: r.id }, data: { valor, problema, aceito: false } });
       }
@@ -363,6 +379,19 @@ export class ChecklistsService {
       const ficha = await this.gravarFicha(tx, id, dto.ficha);
       alteracoes.unshift(...diferencasFicha(antes, ficha));
       if (!alteracoes.length) throw new BadRequestException('Nada foi alterado');
+      const nome = await this.nomesBancoMestre(tx, antes, ficha);
+      await tx.correcaoChecklist.create({
+        data: {
+          checklistId: id,
+          rodadaNumero: rodada.numero,
+          autorId: user.id,
+          autorNome: user.name,
+          motivo: dto.motivo.trim(),
+          mudancas: [...mudancasFicha(antes, ficha, nome), ...mudancas] as unknown as Prisma.InputJsonValue,
+          fichaAntes: antes ? (antes as unknown as Prisma.InputJsonValue) : Prisma.JsonNull,
+          respostasAntes: rodada.respostas.map((r) => ({ itemId: r.itemId, rotulo: r.item.rotulo, valor: r.valor })),
+        },
+      });
 
       await tx.rodada.update({ where: { id: rodada.id }, data: { fichaSnapshot: ficha as unknown as Prisma.InputJsonValue } });
       const pendencia = checklist.pendencias[0];
@@ -392,6 +421,25 @@ export class ChecklistsService {
     });
     this.realtime.emitChecklistAtualizado(id);
     return this.detalhe(id, user);
+  }
+
+  /** Ids do Banco Mestre usados nas duas versões da ficha → nome (para o histórico ler em palavras). */
+  private async nomesBancoMestre(tx: Prisma.TransactionClient, ...fichas: (object | null)[]) {
+    const ids = new Set<string>();
+    const juntar = (reg: object) => {
+      for (const [chave, v] of Object.entries(reg)) {
+        if (!/Ids?$/.test(chave) || chave === 'checklistId' || chave === 'fichaId') continue;
+        for (const id of Array.isArray(v) ? v : [v]) if (typeof id === 'string' && id) ids.add(id);
+      }
+    };
+    for (const f of fichas) {
+      if (!f) continue;
+      juntar(f);
+      for (const el of (f as { elements?: object[] }).elements ?? []) juntar(el);
+    }
+    const itens = ids.size ? await tx.masterDataItem.findMany({ where: { id: { in: [...ids] } }, select: { id: true, name: true } }) : [];
+    const mapa = new Map(itens.map((i) => [i.id, i.name]));
+    return (id: string) => mapa.get(id) ?? id;
   }
 
   /** Exclui a OP com todo o histórico (rodadas, ficha, pendências, avisos). Fica na auditoria. */

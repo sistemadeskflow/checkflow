@@ -7,7 +7,8 @@ import AppShell from "@/components/AppShell";
 import MasterDataMultiSelect from "@/components/ui/MasterDataMultiSelect";
 import RegistrarAlteracao from "@/components/alteracoes/RegistrarAlteracao";
 import { ApiError } from "@/lib/api";
-import { useAbrirOp, useClients, useModelos } from "@/lib/hooks";
+import { useAbrirOp, useClients, useModelos, useSettings } from "@/lib/hooks";
+import { montarPastaTrabalho } from "@/lib/pasta-trabalho";
 
 const inputStyle = {
   background: "var(--bg-2)",
@@ -37,6 +38,11 @@ export default function RecepcaoPage() {
   const { data: clients } = useClients({ activeOnly: true });
   const { data: modelos } = useModelos(true);
   const abrir = useAbrirOp();
+  const { data: settings } = useSettings();
+  // endereço montado com a pasta-base (Configurações › Geral) + nº da OP, até a pessoa editar
+  const [enderecoManual, setEnderecoManual] = useState(false);
+  const enderecoAuto = montarPastaTrabalho(settings?.pastaTrabalhos, form.referencia);
+  const endereco = enderecoManual ? form.enderecoRede : enderecoAuto;
 
   function set<K extends keyof Formulario>(key: K, value: Formulario[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -48,7 +54,7 @@ export default function RecepcaoPage() {
       {
         referencia: form.referencia,
         clientId: form.clientId,
-        enderecoRede: form.enderecoRede,
+        enderecoRede: endereco,
         modeloId: form.modeloId || undefined,
         descricao: form.descricao || undefined,
         servicosIds: form.servicosIds,
@@ -60,6 +66,7 @@ export default function RecepcaoPage() {
           );
           setUltima({ id: criado.id, referencia: criado.referencia });
           setForm(formularioVazio());
+          setEnderecoManual(false);
         },
         onError: (err) =>
           toast.error(
@@ -172,9 +179,17 @@ export default function RecepcaoPage() {
                 id="rede"
                 required
                 minLength={3}
-                value={form.enderecoRede}
-                onChange={(e) => set("enderecoRede", e.target.value)}
-                placeholder="\\servidor\trabalhos\R25001"
+                value={endereco}
+                onChange={(e) => {
+                  // apagou tudo: volta a montar sozinho
+                  setEnderecoManual(e.target.value.trim() !== "");
+                  set("enderecoRede", e.target.value);
+                }}
+                placeholder={
+                  settings?.pastaTrabalhos
+                    ? "Digite o nº da OP — o endereço se monta sozinho"
+                    : "\\\\servidor\\trabalhos\\R25001"
+                }
                 className="w-full px-3 py-2 rounded-md text-[13px] outline-none font-mono"
                 style={inputStyle}
               />
@@ -182,8 +197,19 @@ export default function RecepcaoPage() {
                 className="text-[10px] mt-1"
                 style={{ color: "var(--text-3)" }}
               >
-                Pasta onde estão os arquivos do trabalho — o operador copia
-                daqui para abrir no Explorer
+                {settings?.pastaTrabalhos && !enderecoManual
+                  ? "Montado com a pasta-base de Configurações › Geral + nº da OP — pode editar se este trabalho estiver em outro lugar"
+                  : "Pasta onde estão os arquivos do trabalho — o operador copia daqui para abrir no Explorer"}
+                {settings?.pastaTrabalhos && enderecoManual && (
+                  <button
+                    type="button"
+                    onClick={() => setEnderecoManual(false)}
+                    className="ml-1 underline"
+                    style={{ color: "var(--accent)" }}
+                  >
+                    usar a pasta-base
+                  </button>
+                )}
               </p>
             </div>
 

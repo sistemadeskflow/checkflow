@@ -267,6 +267,9 @@ Processo definido pelo usuário, que substitui as seções 2.1/2.2 onde divergir
 5. **Avisar cliente** extraído do Deskflow: contatos do cliente, modelos de mensagem com gatilho
    (Aviso de problema / Aviso de situação; tokens {cliente} {op} {situacao} {mensagem}),
    WhatsApp (wa.me) e e-mail (SMTP em Configurações Gerais), histórico na OP.
+   Também na ficha técnica (igual ao Deskflow): em Observações, com "Ajuste Feito no Arquivo" ou
+   "Problemas no Arquivo" preenchido aparece "Avisar cliente" (modelo Aviso de problema, a pessoa
+   marca quais dos dois textos entram); funciona no preenchimento e na ficha já concluída.
 6. **Orçado / JDF**: botão "Buscar dados do JDF" desativado ("em breve"), apontando para
    `\\metrics01\Metrics\RunningVersion\Server\bin\JDF`. Os dados devem entrar em
    `ValorOrcado`/`Resposta.valorOrcado` (já existem) para cruzar com o preenchido.
@@ -329,7 +332,8 @@ npm run dev                    # API :3011  ·  web http://localhost:3010
 - **Prints na OP**: colar com Ctrl+V (ou arrastar/escolher) na seção "Prints / imagens" do preenchimento e da OP; legenda + elemento. Tabela `imagens_checklist` (bytea, até 8 MB, tipo pelos bytes PNG/JPG/WebP/GIF). Todos veem; remove quem enviou ou Admin/Gestor. `GET/POST/DELETE /checklists/:id/imagens`.
 - **Orçado × Ficha** (opção 1 — só comparação): `POST /checklists/:id/orcado` lê `M3Job{OP}.jdf` (parser em `dominio/jdf.ts`, fast-xml-parser) e guarda a cópia em `checklists.orcadoJdf`; a comparação roda na tela (`web/lib/orcado.ts`), ao vivo durante a edição. Cruza cliente, formato fechado, encadernação, total de páginas, páginas/cores por elemento (miolo em cadernos é somado), verniz; papel, lombada, tiragem, prazo e contato são informativos. Hot/relevo/faca/laminação não vêm no JDF.
 - **Pasta dos JDF**: Configurações › Geral (Admin) → `app_settings.jdfDir`, com "Testar pasta". Prioridade: configuração > `JDF_DIR` do .env > `\\metrics01\Metrics\RunningVersion\Server\bin\JDF`.
-- **Corrigir checklist concluído**: botão "Corrigir checklist" na OP (quem executa no setor da rodada ou Admin/Gestor; aprovada só Admin/Gestor; cancelada não). `PUT /checklists/:id/correcao` regrava ficha + respostas da última rodada e o snapshot, sem mexer no fluxo; motivo obrigatório + o que mudou vão para a tramitação ("Checklist corrigido (rodada N)") e auditoria (`CHECKLIST_CORRIGIDO`).
+- **Corrigir ficha** (checklist concluído): botão "Corrigir ficha" no cabeçalho da OP — quem executa no setor da rodada (inclusive com a OP aprovada) ou Admin/Gestor; cancelada não. `PUT /checklists/:id/correcao` regrava ficha + respostas da última rodada e o snapshot, sem mexer no fluxo; motivo obrigatório + o que mudou vão para a tramitação ("Checklist corrigido (rodada N)") e auditoria (`CHECKLIST_CORRIGIDO`).
+  **Histórico de correções** (`CorrecaoChecklist`): cada correção guarda autor, data, motivo, as mudanças campo a campo com valor antigo → novo (nomes do Banco Mestre, elementos e itens da conferência) e a ficha + respostas inteiras de antes. Aparece na página da OP (`HistoricoCorrecoes`).
 
 ## 10. O que realizar (recepção) — 28/11/2026
 
@@ -364,3 +368,19 @@ Problema: depois do checklist o cliente manda alterações em vários dias (1 p�
 **Decisões do usuário (28/11):** qualquer pessoa logada registra (recepção e pré); só a pré executa; PCP não é avisado; sem prazo — alerta visual pelo tempo aguardando (amarelo na metade, vermelho após `alertaAlteracaoHoras`, padrão 3 h, em Configurações › Geral); a alteração NÃO mexe no status da OP (aprovada = bateu com o orçamento; a OP segue em produção — prova de cor, retorno do cliente…).
 
 **Implementado:** tabelas `alteracoes_op` / `itens_alteracao`, `imagens_checklist.alteracaoId`; API `/alteracoes` (quadro, registrar, assumir, liberar, progresso, concluir, cancelar) + `/checklists/:id/alteracoes`; REVs concluem em ordem; item não feito exige nota; "substitui anteriores" marca as não assumidas como SUBSTITUIDA. Telas: painel "Registrar alteração" na Recepção (ao lado da Nova OP), menu "Alterações do cliente" (quadro com alerta), seção na OP.
+
+**Simplificado (30/11):** no registro, a lista "O que o cliente pediu" (itens página + descrição) saiu — quem recebe nem sempre sabe o que muda. Fica um campo "Descrição / observações" de 3 linhas, opcional (com colar print). `itens` virou opcional na API; REVs antigas com itens continuam mostrando a lista e o arte-final ainda marca feito/nota nelas. Cartão do quadro e histórico da OP mostram a descrição.
+
+**Concluídas somem do quadro (30/11):** ficam visíveis por `AppSettings.diasConcluidasAlteracao` dias (padrão 7, 1–90, em Configurações › Geral › Quadro de alterações). Depois continuam no **histórico**: botão "Ver mais antigas / filtrar" na coluna Concluídas abre `HistoricoAlteracoes` — `GET /alteracoes/historico?q=&de=&ate=&status=` (concluídas, canceladas e substituídas; busca em OP, cliente, descrição, itens e o que foi feito; período pela data de recebimento; até 200, mais recentes primeiro). Clicar abre a alteração completa.
+## 12. Pastas na rede (30/11/2026)
+
+- Configurações › Geral › "Pastas na rede" (Admin): `app_settings.pastaTrabalhos` e `pastaAlteracoes`.
+- Recepção: o endereço da OP se monta sozinho = pasta-base + nº da OP (ou `{op}` no meio), editável; a API faz o mesmo se vier em branco.
+- Alterações: pasta da REV = `pastaAlteracoes` com `{op}`/`{rev}` (sem eles, `\{op}\REV{n}` no fim); em branco, pasta da OP + `\REVn`.
+- Regra única em `apps/api/src/modules/checklists/dominio/pasta-trabalho.ts` (cópia em `apps/web/lib/pasta-trabalho.ts`).
+- Ficha técnica: "Nome do Diretório" saiu da tela; Dados Técnicos mostra a "Pasta do trabalho" da recepção com **Abrir** (Explorer) e Copiar.
+- **Abrir no Explorer**: link `checkflow:abrir?caminho=...`. Cada computador instala uma vez `apps/web/public/ferramentas/instalar-abrir-pasta.cmd` (HKCU, sem administrador; só abre pastas, nunca executa arquivos). Link de download em Configurações › Geral e no "não abriu?" da ficha.
+- Elementos da ficha: formato aberto próprio (`abertoLarguraMm`/`abertoAlturaMm`; vazio = herda o da ficha), ao lado do formato fechado.
+- "Abrir" sem abridor instalado: se o navegador não perde o foco em 2 s, o CheckFlow mostra o passo a passo com o botão "Baixar o instalador" (lembra no navegador quando já funcionou). Instalador aceita `/todos` (todos os usuários, admin), `/silencioso` (GPO) e `/remover`.
+- Correções do abridor (30/11): laço infinito no PowerShell 5.1 (`Split-Path -LiteralPath -Parent` não existe) → usa System.IO.Path; roda via `conhost --headless` (sem janela); procura a pasta "OP_DESCRICAO" do Prinergy (`Jobs\P26657` → `Jobs\P26657_CATALOGO INPOL`). A API também resolve a pasta real ao abrir a OP (`dominio/pasta-real.ts`, limite 3 s).
+- Caminho que se perde no meio (alteração Jobs\P26657\UserDefinedFolders\... com a pasta real P26657_CATALOGO INPOL): abridor e API resolvem trecho a trecho; `{op}` da pasta de alterações usa o nome real da pasta da OP quando ela fica na pasta dos trabalhos. Reinstalar o abridor.

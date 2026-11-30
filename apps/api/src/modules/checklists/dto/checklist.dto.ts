@@ -15,11 +15,14 @@ export class CreateChecklistDto {
   @IsUUID()
   clientId: string;
 
-  @ApiProperty({ description: 'Pasta do trabalho na rede', example: '\\\\servidor\\trabalhos\\R25001' })
+  @ApiPropertyOptional({
+    description: 'Pasta do trabalho na rede — em branco, monta com a pasta-base de Configurações › Geral + nº da OP',
+    example: '\\\\servidor\\trabalhos\\R25001',
+  })
+  @IsOptional()
   @IsString()
-  @MinLength(3)
   @MaxLength(500)
-  enderecoRede: string;
+  enderecoRede?: string;
 
   @ApiPropertyOptional({ description: 'Modelo de checklist — opcional se houver só um ativo' })
   @IsOptional()

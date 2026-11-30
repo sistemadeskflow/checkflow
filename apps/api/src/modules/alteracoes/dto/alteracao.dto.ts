@@ -2,11 +2,12 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
-  ArrayMinSize,
   IsArray,
   IsBoolean,
   IsDateString,
   IsEnum,
+  IsIn,
+  Matches,
   IsOptional,
   IsString,
   IsUUID,
@@ -14,10 +15,13 @@ import {
   MinLength,
   ValidateNested,
 } from 'class-validator';
-import { CanalAlteracao } from '@prisma/client';
+import { CanalAlteracao, StatusAlteracao } from '@prisma/client';
 
 export class NovoItemAlteracaoDto {
-  @ApiPropertyOptional({ example: '12-14', description: 'Página(s) — livre: "5", "12-14", "capa"' })
+  @ApiPropertyOptional({
+    example: '12-14',
+    description: 'Página(s) — livre: "5", "12-14", "capa"',
+  })
   @IsOptional()
   @IsString()
   @MaxLength(100)
@@ -36,7 +40,9 @@ export class CreateAlteracaoDto {
   @IsUUID()
   checklistId: string;
 
-  @ApiPropertyOptional({ description: 'Quando o cliente enviou (padrão: agora)' })
+  @ApiPropertyOptional({
+    description: 'Quando o cliente enviou (padrão: agora)',
+  })
   @IsOptional()
   @IsDateString()
   recebidaEm?: string;
@@ -58,18 +64,25 @@ export class CreateAlteracaoDto {
   @MaxLength(2000)
   observacao?: string;
 
-  @ApiPropertyOptional({ description: 'O cliente reenviou tudo: revisões ainda não assumidas ficam como substituídas' })
+  @ApiPropertyOptional({
+    description:
+      'O cliente reenviou tudo: revisões ainda não assumidas ficam como substituídas',
+  })
   @IsOptional()
   @IsBoolean()
   substituiAnteriores?: boolean;
 
-  @ApiProperty({ type: [NovoItemAlteracaoDto] })
+  @ApiPropertyOptional({
+    type: [NovoItemAlteracaoDto],
+    description:
+      'Itens pedidos (opcional — quem recebe nem sempre sabe; basta a observação)',
+  })
+  @IsOptional()
   @IsArray()
-  @ArrayMinSize(1, { message: 'Informe pelo menos um item da alteração' })
   @ArrayMaxSize(200)
   @ValidateNested({ each: true })
   @Type(() => NovoItemAlteracaoDto)
-  itens: NovoItemAlteracaoDto[];
+  itens?: NovoItemAlteracaoDto[];
 }
 
 export class ExecucaoItemDto {
@@ -103,6 +116,48 @@ export class ConcluirAlteracaoDto extends ProgressoAlteracaoDto {
   @MinLength(3, { message: 'Descreva o que foi realizado' })
   @MaxLength(4000)
   resultado: string;
+}
+
+/** Filtro do histórico de alterações (as que já saíram do quadro). */
+export class FiltroHistoricoDto {
+  @ApiPropertyOptional({
+    description: 'OP, cliente, descrição ou o que foi feito',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  q?: string;
+
+  @ApiPropertyOptional({
+    example: '2026-11-01',
+    description: 'Recebida a partir de (AAAA-MM-DD)',
+  })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Data inicial inválida' })
+  de?: string;
+
+  @ApiPropertyOptional({
+    example: '2026-11-30',
+    description: 'Recebida até (AAAA-MM-DD)',
+  })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Data final inválida' })
+  ate?: string;
+
+  @ApiPropertyOptional({
+    enum: [
+      StatusAlteracao.CONCLUIDA,
+      StatusAlteracao.CANCELADA,
+      StatusAlteracao.SUBSTITUIDA,
+    ],
+  })
+  @IsOptional()
+  @IsIn([
+    StatusAlteracao.CONCLUIDA,
+    StatusAlteracao.CANCELADA,
+    StatusAlteracao.SUBSTITUIDA,
+  ])
+  status?: StatusAlteracao;
 }
 
 export class CancelarAlteracaoDto {

@@ -116,6 +116,12 @@ export interface AppSettings {
   /** pasta dos JDF do Metrics; vazio = padrão */
   jdfDir?: string | null;
   alertaAlteracaoHoras?: number;
+  /** quadro de alterações: concluídas somem depois desses dias */
+  diasConcluidasAlteracao?: number;
+  /** pasta-base dos trabalhos: endereço da OP = base + nº da OP (ou `{op}` no meio) */
+  pastaTrabalhos?: string | null;
+  /** pasta das alterações do cliente (`{op}`, `{rev}`); vazio = pasta da OP + `\REVn` */
+  pastaAlteracoes?: string | null;
 }
 
 export interface Modelo {
@@ -230,6 +236,18 @@ export interface ChecklistDetalhe {
   podePreencher: boolean;
   /** pode corrigir a última rodada concluída (preenchida errado) */
   podeCorrigir: boolean;
+  /** correções feitas depois de concluída — mais recente primeiro */
+  correcoes: CorrecaoChecklist[];
+}
+
+/** Correção da ficha/conferência: guarda o valor de antes e o de depois de cada campo. */
+export interface CorrecaoChecklist {
+  id: string;
+  rodadaNumero: number;
+  autorNome: string;
+  motivo: string;
+  criadaEm: string;
+  mudancas: { campo: string; de: string; para: string }[];
 }
 
 export interface PendenciaResumo {
@@ -302,6 +320,9 @@ export interface ElementoFicha {
   order: number;
   larguraMm: number | null;
   alturaMm: number | null;
+  /** formato aberto do elemento; null = o da ficha */
+  abertoLarguraMm: number | null;
+  abertoAlturaMm: number | null;
   sangriaMm: number | null;
   paginas: number | null;
   coresFrenteIds: string[];
@@ -406,5 +427,7 @@ export interface Alteracao {
 
 export interface QuadroAlteracoes {
   alertaHoras: number;
+  /** concluídas ficam no quadro por esses dias (Configurações › Geral) */
+  diasConcluidas: number;
   alteracoes: Alteracao[];
 }

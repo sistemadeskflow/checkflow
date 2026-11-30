@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import AppShell from '@/components/AppShell';
 import { PASTA_JDF } from '@/components/checklist/OrcadoJdf';
+import { INSTALADOR_ABRIR_PASTA } from '@/components/checklist/EnderecoRede';
+import { montarPastaAlteracao, montarPastaTrabalho } from '@/lib/pasta-trabalho';
 import { useSettings, useTestarPastaJdf, useUpdateSettings, useMessageTemplates, useCreateMessageTemplate, useUpdateMessageTemplate, useDeleteMessageTemplate } from '@/lib/hooks';
 import { ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
@@ -310,24 +312,91 @@ function MetricsCard() {
   );
 }
 
+/** Pastas na rede: a recepção e o registro de alteração montam o endereço sozinhos. */
+function PastasRedeCard() {
+  const { data: settings } = useSettings();
+  const updateSettings = useUpdateSettings();
+  const [trabalhos, setTrabalhos] = useState('');
+  const [alteracoes, setAlteracoes] = useState('');
+
+  useEffect(() => {
+    if (!settings) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- carrega o formulário com o dado do servidor quando ele chega
+    setTrabalhos(settings.pastaTrabalhos ?? '');
+    setAlteracoes(settings.pastaAlteracoes ?? '');
+  }, [settings]);
+
+  const exemploOp = montarPastaTrabalho(trabalhos, 'P26657');
+  const exemploRev = montarPastaAlteracao(alteracoes, 'P26657', 2, exemploOp || '\\\\servidor\\trabalhos\\P26657');
+  const campo = (id: string, rotulo: string, valor: string, mudar: (v: string) => void, placeholder: string, exemplo: string) => (
+    <div>
+      <label htmlFor={id} className="block text-[11px] mb-1" style={{ color: 'var(--text-3)' }}>
+        {rotulo}
+      </label>
+      <input id={id} value={valor} onChange={(e) => mudar(e.target.value)} placeholder={placeholder} className="w-full px-2.5 py-1.5 rounded-md text-[12px] outline-none font-mono" style={inputStyle} />
+      <p className="text-[10px] mt-0.5" style={{ color: 'var(--text-3)' }}>
+        Ex.: <span className="font-mono">{exemplo || '—'}</span>
+      </p>
+    </div>
+  );
+
+  return (
+    <div className="rounded-lg p-4" style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }} data-testid="config-pastas">
+      <div className="text-[13px] font-semibold mb-1" style={{ color: 'var(--text-1)' }}>
+        <i className="ri-folder-shared-line" style={{ color: 'var(--accent)' }} /> Pastas na rede
+      </div>
+      <p className="text-[11px] leading-relaxed mb-3" style={{ color: 'var(--text-3)' }}>
+        O endereço se monta sozinho com o nº da OP: na Recepção (Nova OP) e no registro de alteração. Use <code>{'{op}'}</code> para pôr o nº da OP no
+        meio do caminho e <code>{'{rev}'}</code> para o nº da revisão. Sempre dá para editar o endereço na hora.
+      </p>
+      <div className="space-y-3 mb-3">
+        {campo('pasta-trabalhos', 'Pasta dos trabalhos (OP)', trabalhos, setTrabalhos, '\\\\serverprinergy\\AraxiVolume_SERVERPRINERGY_R\\Jobs', exemploOp)}
+        {campo('pasta-alteracoes', 'Pasta das alterações (em branco = pasta da OP + \\REVn)', alteracoes, setAlteracoes, '\\\\servidor\\Alteracoes\\{op}\\REV{rev}', exemploRev)}
+      </div>
+      <p className="text-[11px] leading-relaxed mb-3 p-2 rounded-md" style={{ background: 'var(--bg-2)', color: 'var(--text-2)' }}>
+        <i className="ri-folder-open-line" style={{ color: 'var(--accent)' }} /> <b>Botão &quot;Abrir&quot; (abre a pasta no Explorer):</b> o navegador não abre pastas da
+        rede sozinho, então cada computador precisa do abridor do CheckFlow, instalado <b>uma vez</b>, sem administrador.{' '}
+        <a href={INSTALADOR_ABRIR_PASTA} download style={{ color: 'var(--accent)' }} className="underline">
+          Baixar instalar-abrir-pasta.cmd
+        </a>{' '}
+        e dar dois cliques. Na primeira vez, o navegador pergunta se pode abrir o CheckFlow: marque &quot;sempre permitir&quot;.
+      </p>
+      <button
+        type="button"
+        onClick={() =>
+          updateSettings.mutate({ pastaTrabalhos: trabalhos.trim(), pastaAlteracoes: alteracoes.trim() }, { onSuccess: () => toast.success('Pastas salvas'), onError: erro })
+        }
+        disabled={updateSettings.isPending}
+        className="px-4 py-1.5 rounded-md text-[12px] font-medium"
+        style={{ background: 'var(--accent)', color: '#00131c' }}
+      >
+        Salvar
+      </button>
+    </div>
+  );
+}
+
 function AlertaAlteracoesCard() {
   const { data: settings } = useSettings();
   const updateSettings = useUpdateSettings();
   const [horas, setHoras] = useState('3');
+  const [dias, setDias] = useState('7');
 
   useEffect(() => {
     if (!settings?.alertaAlteracaoHoras) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- carrega o formulário com o dado do servidor quando ele chega
     setHoras(String(settings.alertaAlteracaoHoras));
+    setDias(String(settings.diasConcluidasAlteracao ?? 7));
   }, [settings]);
 
   return (
     <div className="rounded-lg p-4" style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}>
       <div className="text-[13px] font-semibold mb-1" style={{ color: 'var(--text-1)' }}>
-        <i className="ri-alarm-warning-line" style={{ color: 'var(--c-err)' }} /> Quadro de alterações — alerta
+        <i className="ri-alarm-warning-line" style={{ color: 'var(--c-err)' }} /> Quadro de alterações
       </div>
       <p className="text-[11px] leading-relaxed mb-3" style={{ color: 'var(--text-3)' }}>
-        Alteração recebida sem ninguém assumir fica amarela na metade desse tempo e vermelha quando passa dele.
+        Alteração recebida sem ninguém assumir fica amarela na metade desse tempo e vermelha quando passa dele. As concluídas saem do quadro depois dos
+        dias abaixo e continuam no histórico (botão &quot;Ver mais antigas / filtrar&quot;).
       </p>
       <div className="flex items-end gap-2">
         <label className="block">
@@ -345,10 +414,27 @@ function AlertaAlteracoesCard() {
             style={inputStyle}
           />
         </label>
+        <label className="block">
+          <span className="block text-[11px] mb-1" style={{ color: 'var(--text-3)' }}>
+            Concluídas no quadro (dias)
+          </span>
+          <input
+            type="number"
+            min={1}
+            max={90}
+            value={dias}
+            onChange={(e) => setDias(e.target.value)}
+            aria-label="Concluídas no quadro (dias)"
+            className="w-24 px-2.5 py-1.5 rounded-md text-[12px] outline-none"
+            style={inputStyle}
+          />
+        </label>
         <button
           type="button"
-          onClick={() => updateSettings.mutate({ alertaAlteracaoHoras: Number(horas) }, { onSuccess: () => toast.success('Alerta salvo'), onError: erro })}
-          disabled={updateSettings.isPending || !(Number(horas) >= 1)}
+          onClick={() =>
+            updateSettings.mutate({ alertaAlteracaoHoras: Number(horas), diasConcluidasAlteracao: Number(dias) }, { onSuccess: () => toast.success('Quadro de alterações salvo'), onError: erro })
+          }
+          disabled={updateSettings.isPending || !(Number(horas) >= 1) || !(Number(dias) >= 1 && Number(dias) <= 90)}
           className="px-4 py-1.5 rounded-md text-[12px] font-medium"
           style={{ background: 'var(--accent)', color: '#00131c' }}
         >
@@ -368,6 +454,7 @@ export default function ConfiguracoesGeraisPage() {
         {user?.role === 'ADMIN' && (
           <div className="space-y-4">
             <SmtpCard />
+            <PastasRedeCard />
             <MetricsCard />
             <AlertaAlteracoesCard />
           </div>

@@ -232,11 +232,7 @@ test('alteração do cliente: recepção registra REV1 → quadro → pré assum
   await painel.getByLabel('OP *').fill(op);
   await painel.getByRole('button', { name: new RegExp(`OP ${op}`) }).click();
   await expect(painel.getByTestId('proxima-rev')).toHaveText('será a REV1');
-  await painel.getByLabel('Páginas do item 1').fill('5');
-  await painel.getByLabel('Descrição do item 1').fill('trocar a foto do topo');
-  await painel.getByRole('button', { name: '+ item' }).click();
-  await painel.getByLabel('Páginas do item 2').fill('12-14');
-  await painel.getByLabel('Descrição do item 2').fill('corrigir texto');
+  await painel.getByLabel('Descrição / observações').fill('cliente mandou PDF novo: trocar a foto da p.5');
   await painel.getByRole('button', { name: 'Registrar alteração' }).click();
   await expect(pRec.getByText(`OP ${op}: REV1 registrada`)).toBeVisible();
 
@@ -249,8 +245,7 @@ test('alteração do cliente: recepção registra REV1 → quadro → pré assum
   await modal.getByRole('button', { name: 'Assumir' }).click();
   await expect(pPre.locator('[data-coluna-alteracao="EM_EXECUCAO"]').locator(`[data-alteracao="${op}-REV1"]`)).toBeVisible();
   await pPre.locator(`[data-alteracao="${op}-REV1"]`).click();
-  await modal.getByLabel('Feito: trocar a foto do topo').check();
-  await modal.getByLabel('Nota: corrigir texto').fill('cliente vai mandar o texto novo');
+  await expect(modal).toContainText('cliente mandou PDF novo');
   await modal.getByLabel(/O que foi realizado/).fill('Trocada a foto da p.5');
   await modal.getByRole('button', { name: 'Concluir alteração' }).click();
   await expect(pPre.locator('[data-coluna-alteracao="CONCLUIDA"]').locator(`[data-alteracao="${op}-REV1"]`)).toBeVisible();
@@ -259,7 +254,7 @@ test('alteração do cliente: recepção registra REV1 → quadro → pré assum
   const historico = pPre.getByTestId('alteracoes-op');
   await expect(historico).toContainText('REV1');
   await expect(historico).toContainText('Trocada a foto da p.5');
-  await expect(historico).toContainText('cliente vai mandar o texto novo');
+  await expect(historico).toContainText('cliente mandou PDF novo');
 });
 
 test('"Problemas no arquivo" segue para o PCP junto com a ficha; Admin/Gestor exclui a OP', async ({ page }) => {

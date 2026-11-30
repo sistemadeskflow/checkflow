@@ -119,6 +119,13 @@ model AppSettings {
   jdfDir               String?
   /// quadro de alterações: alteração aguardando há mais que isso fica vermelha
   alertaAlteracaoHoras Int     @default(3)
+  /// quadro de alterações: concluídas somem depois desses dias (continuam no histórico)
+  diasConcluidasAlteracao Int  @default(7)
+  /// pasta-base dos trabalhos: a recepção monta o endereço da OP com ela (`{op}` = nº da OP;
+  /// sem `{op}`, o nº vai no fim). Ex.: \\serverprinergy\AraxiVolume_SERVERPRINERGY_R\Jobs
+  pastaTrabalhos       String?
+  /// pasta das alterações do cliente (`{op}`, `{rev}`); vazio = pasta da OP + `\REVn`
+  pastaAlteracoes      String?
 
   @@map("app_settings")
 }
@@ -290,9 +297,9 @@ model Checklist {
   orcadoJdf           Json?
   orcadoLidoEm        DateTime?
 
-  client        Client            @relation(fields: [clientId], references: [id])
-  versao        ModeloVersao      @relation(fields: [versaoId], references: [id])
-  criadoPor     User              @relation(fields: [criadoPorId], references: [id])
+  client        Client              @relation(fields: [clientId], references: [id])
+  versao        ModeloVersao        @relation(fields: [versaoId], references: [id])
+  criadoPor     User                @relation(fields: [criadoPorId], references: [id])
   orcados       ValorOrcado[]
   rodadas       Rodada[]
   pendencias    Pendencia[]
@@ -300,6 +307,7 @@ model Checklist {
   ficha         FichaTecnica?
   imagens       ImagemChecklist[]
   alteracoes    AlteracaoOp[]
+  correcoes     CorrecaoChecklist[]
 
   @@index([status])
   @@index([referencia])
@@ -370,6 +378,29 @@ model Rodada {
 
   @@unique([checklistId, numero])
   @@map("rodadas")
+}
+
+/// Correção da ficha/conferência depois de concluída (preenchida errado, arquivo novo…).
+/// Guarda o que estava antes — campo a campo e a ficha inteira — para nunca perder o histórico.
+model CorrecaoChecklist {
+  id             String   @id @default(uuid())
+  checklistId    String
+  rodadaNumero   Int
+  autorId        String?
+  autorNome      String
+  motivo         String
+  criadaEm       DateTime @default(now())
+  /// [{ campo, de, para }] em palavras
+  mudancas       Json
+  /// ficha técnica inteira como estava antes da correção
+  fichaAntes     Json?
+  /// [{ itemId, rotulo, valor }] da conferência antes da correção
+  respostasAntes Json
+
+  checklist Checklist @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+
+  @@index([checklistId, criadaEm])
+  @@map("correcoes_checklist")
 }
 
 model Resposta {
@@ -614,11 +645,14 @@ model ElementoFicha {
   order Int          @default(0)
 
   /// `null` = herda o formato fechado da ficha
-  larguraMm Float?
-  alturaMm  Float?
+  larguraMm       Float?
+  alturaMm        Float?
   /// `null` = herda a sangria da ficha
-  sangriaMm Float?
-  paginas   Int?
+  sangriaMm       Float?
+  paginas         Int?
+  /// formato aberto do elemento; `null` = herda o formato aberto da ficha
+  abertoLarguraMm Float?
+  abertoAlturaMm  Float?
 
   coresFrenteIds String[]
   coresVersoIds  String[]

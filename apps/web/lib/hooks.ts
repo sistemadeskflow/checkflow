@@ -489,6 +489,23 @@ export function useQuadroAlteracoes() {
   return useQuery({ queryKey: ['alteracoes', 'quadro'], queryFn: () => api.get<QuadroAlteracoes>('/alteracoes/quadro') });
 }
 
+export interface FiltroHistoricoAlteracoes {
+  q?: string;
+  de?: string;
+  ate?: string;
+  status?: 'CONCLUIDA' | 'CANCELADA' | 'SUBSTITUIDA';
+}
+
+/** Histórico do quadro: alterações encerradas, com filtro. */
+export function useHistoricoAlteracoes(filtro: FiltroHistoricoAlteracoes) {
+  const params = new URLSearchParams(Object.entries(filtro).filter((e): e is [string, string] => !!e[1]));
+  return useQuery({
+    queryKey: ['alteracoes', 'historico', filtro],
+    queryFn: () => api.get<Alteracao[]>(`/alteracoes/historico?${params.toString()}`),
+    placeholderData: (anterior) => anterior,
+  });
+}
+
 export function useAlteracoesDaOp(checklistId: string | undefined) {
   return useQuery({
     queryKey: ['alteracoes', 'op', checklistId],
@@ -504,7 +521,7 @@ export interface NovaAlteracao {
   enderecoRede?: string;
   observacao?: string;
   substituiAnteriores?: boolean;
-  itens: { paginas?: string; descricao: string }[];
+  itens?: { paginas?: string; descricao: string }[];
 }
 
 export function useRegistrarAlteracao() {

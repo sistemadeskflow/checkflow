@@ -10,6 +10,7 @@ import { ChecklistsService } from '../checklists/checklists.service';
 import { ModelosService } from '../modelos/modelos.service';
 import { ImagensService } from '../checklists/imagens.service';
 import { OrcadoService } from '../checklists/orcado.service';
+import { diferencasFicha } from '../checklists/dominio/ficha-diff';
 import { jdfExemplo } from '../../test-utils/jdf-exemplo';
 import { promises as fs } from 'fs';
 import * as os from 'os';
@@ -331,11 +332,49 @@ describe('Recepção → fila → preenchimento → pendência entre setores (in
     expect(t.comentario).toBe('contei errado as páginas');
     expect((t.dados as { alterado: string }).alterado).toBe(`Total de páginas, Elemento Miolo, Elemento Capa incluído, ${c.itens.paginas.rotulo}`);
 
-    // aprovada: só Admin/Gestor
+    // histórico: o que estava antes não se perde (campo, antes, depois + ficha inteira de antes)
+    const [h1] = await prisma.correcaoChecklist.findMany({ where: { checklistId: ck.id } });
+    expect({ autor: h1.autorNome, motivo: h1.motivo, rodada: h1.rodadaNumero }).toEqual({ autor: pre2.name, motivo: 'contei errado as páginas', rodada: 1 });
+    expect(h1.mudancas).toEqual([
+      { campo: 'Total de páginas', de: '30', para: '32' },
+      { campo: 'Elemento Miolo — páginas', de: '30', para: '32' },
+      { campo: 'Elemento Capa', de: '—', para: 'incluído (Folha)' },
+      { campo: `Conferência — ${c.itens.paginas.rotulo}`, de: 'Problema', para: 'OK' },
+    ]);
+    expect((h1.fichaAntes as { paginasTotal: number }).paginasTotal).toBe(30);
+    expect((h1.respostasAntes as { itemId: string; valor: string }[]).find((r) => r.itemId === c.itens.paginas.id)?.valor).toBe('PROBLEMA');
+
+    // aprovada: o operador do setor ainda corrige (outro setor não); fica no histórico
     await pendencias.executar(depois.id, c.acoes.aceitar.id, {}, pcp);
-    await expect(checklists.corrigir(ck.id, { ficha: { paginasTotal: 33 }, respostas: [], motivo: 'mais uma' }, pre)).rejects.toThrow(ForbiddenException);
-    await checklists.corrigir(ck.id, { ficha: { paginasTotal: 33 }, respostas: [], motivo: 'mais uma' }, await createUser(Role.GESTOR));
+    await expect(checklists.corrigir(ck.id, { ficha: { paginasTotal: 33 }, respostas: [], motivo: 'mais uma' }, com)).rejects.toThrow(ForbiddenException);
+    const detalhe = await checklists.corrigir(ck.id, { ficha: { paginasTotal: 33 }, respostas: [], motivo: 'arquivo novo REV1' }, pre);
     expect((await prisma.fichaTecnica.findFirstOrThrow({ where: { checklistId: ck.id } })).paginasTotal).toBe(33);
+    expect(detalhe.correcoes.map((h) => [h.motivo, h.mudancas])).toEqual([
+      ['arquivo novo REV1', [{ campo: 'Total de páginas', de: '32', para: '33' }]],
+      ['contei errado as páginas', h1.mudancas],
+    ]);
+  });
+
+  it('elemento guarda formato aberto próprio (vazio = herda o da ficha)', async () => {
+    const ck = await abrirOp();
+    await checklists.assumir(ck.id, pre);
+    const ficha = await checklists.salvarFicha(
+      ck.id,
+      { formatoAbertoLarg: 420, formatoAbertoAlt: 297, elements: [{ nome: 'Capa', abertoLarguraMm: 452, abertoAlturaMm: 310 }, { nome: 'Miolo', tipo: 'CADERNO' }] },
+      pre,
+    );
+    expect(ficha.elements.map((e) => [e.nome, e.abertoLarguraMm, e.abertoAlturaMm])).toEqual([
+      ['Capa', 452, 310],
+      ['Miolo', null, null],
+    ]);
+    expect(diferencasFicha(ficha, { ...ficha, elements: [{ ...ficha.elements[0], abertoLarguraMm: 460 }, ficha.elements[1]] })).toEqual(['Elemento Capa']);
+  });
+
+  it('endereço de rede em branco: monta com a pasta-base de Configurações › Geral + nº da OP', async () => {
+    await expect(checklists.criar({ referencia: 'P26657', clientId: c.cliente.id }, recepcao)).rejects.toThrow(/pasta-base/);
+    await prisma.appSettings.create({ data: { id: 1, pastaTrabalhos: '\\\\servidor-teste-inexistente\\Volume\\Jobs' } });
+    const ck = await checklists.criar({ referencia: 'P26657', clientId: c.cliente.id }, recepcao);
+    expect((await prisma.checklist.findUniqueOrThrow({ where: { id: ck.id } })).enderecoRede).toBe('\\\\servidor-teste-inexistente\\Volume\\Jobs\\P26657');
   });
 
   it('recepção define o que realizar (Banco Mestre "Serviços / Provas"); quem abriu ou gestão ajusta depois', async () => {

@@ -74,7 +74,7 @@ export default function ChecklistFields({
                   >
                     {item.tipo === 'TEXT' ? (
                       <>
-                        <span className="text-[12px] flex-1" style={{ color: 'var(--text-2)' }}>
+                        <span className="text-[12px] shrink-0 max-w-[45%]" style={{ color: 'var(--text-2)' }}>
                           {item.rotulo}
                           {orcado && (
                             <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded" style={{ background: 'var(--bg-2)', color: 'var(--text-3)' }}>
@@ -83,15 +83,25 @@ export default function ChecklistFields({
                           )}
                         </span>
                         {readOnly ? (
-                          <span className="text-[12px]" style={{ color: 'var(--text-1)' }}>
+                          <span className="text-[12px] flex-1 text-right whitespace-pre-wrap" style={{ color: 'var(--text-1)' }}>
                             {value || '—'}
                           </span>
+                        ) : /observa/i.test(item.rotulo) ? (
+                          // observação: texto livre, várias linhas, ocupa o resto da linha
+                          <textarea
+                            aria-label={item.rotulo}
+                            value={value}
+                            onChange={(e) => setValue(item.id, e.target.value)}
+                            rows={3}
+                            className="flex-1 min-w-0 px-2 py-1.5 rounded-md text-[12px] outline-none resize-y"
+                            style={{ background: 'var(--bg-2)', border: '1px solid var(--border)', color: 'var(--text-1)' }}
+                          />
                         ) : (
                           <input
                             aria-label={item.rotulo}
                             value={value}
                             onChange={(e) => setValue(item.id, e.target.value)}
-                            className="px-2 py-1.5 rounded-md text-[12px] outline-none w-48"
+                            className="flex-1 min-w-0 max-w-md ml-auto px-2 py-1.5 rounded-md text-[12px] outline-none"
                             style={{ background: 'var(--bg-2)', border: '1px solid var(--border)', color: 'var(--text-1)' }}
                           />
                         )}
