@@ -3,6 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { OnGatewayConnection, WebSocketGateway, WebSocketServer } from '@nestjs/websockets';
 import type { Server, Socket } from 'socket.io';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { corsOrigem } from '../../common/origens-permitidas';
 import type { Notification } from '@prisma/client';
 
 interface JwtPayload {
@@ -22,7 +23,7 @@ function extractAccessTokenCookie(cookieHeader: string | undefined): string | nu
  * recarrega o que estiver mostrando).
  */
 @WebSocketGateway({
-  cors: { origin: process.env.WEB_ORIGIN ?? 'http://localhost:3010', credentials: true },
+  cors: { origin: corsOrigem, credentials: true },
 })
 export class RealtimeGateway implements OnGatewayConnection {
   @WebSocketServer() server!: Server;

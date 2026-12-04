@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api';
 import { getSocket } from './socket';
 import type { OrcadoDaOp } from './orcado';
+import type { PreflightDaOp } from './preflight';
 import type {
   AcaoFluxo,
   Alteracao,
@@ -265,6 +266,32 @@ export function useExecutarAcao(checklistId: string) {
   });
 }
 
+/** Repassa a pendência para outro setor (arrastar no quadro). Move o cartão na hora; se a API
+ * recusar, o quadro volta ao que estava. */
+export function useMoverPendencia() {
+  const queryClient = useQueryClient();
+  const chave = ['pendencias', 'ativas'];
+  return useMutation({
+    mutationFn: ({ pendencia, setor, comentario }: { pendencia: PendenciaResumo; setor: SetorRef; comentario?: string }) =>
+      api.post(`/pendencias/${pendencia.id}/mover`, { setorId: setor.id, comentario, versao: pendencia.atualizadaEm }),
+    onMutate: async ({ pendencia, setor }) => {
+      await queryClient.cancelQueries({ queryKey: chave });
+      const antes = queryClient.getQueryData<PendenciaResumo[]>(chave);
+      queryClient.setQueryData<PendenciaResumo[]>(chave, (lista) =>
+        lista?.map((p) => (p.id === pendencia.id ? { ...p, setorAtual: setor, status: 'ABERTA' } : p)),
+      );
+      return { antes };
+    },
+    onError: (_e, _v, ctx) => {
+      if (ctx?.antes) queryClient.setQueryData(chave, ctx.antes);
+    },
+    onSettled: (_d, _e, v) => {
+      queryClient.invalidateQueries({ queryKey: ['pendencias'] });
+      queryClient.invalidateQueries({ queryKey: ['checklist', v.pendencia.checklistId] });
+    },
+  });
+}
+
 // ─── Modelos e fluxo ───────────────────────────────────────────────────────────
 
 export function useModelos(apenasAtivos = false) {
@@ -474,6 +501,18 @@ export function useBuscarOrcado(checklistId: string) {
   return useMutation({
     mutationFn: () => api.post<OrcadoDaOp>(`/checklists/${checklistId}/orcado`),
     onSuccess: (dados) => queryClient.setQueryData(['checklist', checklistId, 'orcado'], dados),
+  });
+}
+
+export function usePreflight(checklistId: string) {
+  return useQuery({ queryKey: ['checklist', checklistId, 'preflight'], queryFn: () => api.get<PreflightDaOp>(`/checklists/${checklistId}/preflight`) });
+}
+
+export function useImportarPreflight(checklistId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post<PreflightDaOp>(`/checklists/${checklistId}/preflight`),
+    onSuccess: (dados) => queryClient.setQueryData(['checklist', checklistId, 'preflight'], dados),
   });
 }
 

@@ -10,6 +10,7 @@ import { paraNumero } from '../checklists/dominio/avaliacao';
 import { EFEITOS, STATUS_ATIVOS } from './dominio/efeitos';
 import { descreverMotivo, problemasEmAberto } from './dominio/problemas';
 import { ExecutarAcaoDto } from './dto/executar-acao.dto';
+import { MoverPendenciaDto } from './dto/mover-pendencia.dto';
 
 export interface CampoAcao {
   chave: string;
@@ -163,6 +164,63 @@ export class PendenciasService {
       entitySnapshot: { code: `#${pendencia.checklist.numero}`, name: acao.nome, note: comentario },
     });
     return { status: resultado.status, setorAtualId: resultado.setorParaId ?? pendencia.setorAtualId };
+  }
+
+  /**
+   * Repassa a pendência para outro setor (arrastar o cartão no quadro): fica ABERTA com o setor
+   * escolhido, que é avisado. Quem repassa precisa executar no setor em que ela está. Com rodada
+   * aberta para revisão não dá — o setor está refazendo o checklist; ao concluir, volta sozinha.
+   */
+  async mover(id: string, dto: MoverPendenciaDto, user: AuthenticatedUser) {
+    const pendencia = await this.buscar(id);
+    if (!STATUS_ATIVOS.includes(pendencia.status)) throw new BadRequestException('Esta pendência já foi encerrada');
+    if (pendencia.status === StatusPendencia.EM_REVISAO) {
+      throw new BadRequestException('O checklist está sendo refeito (rodada aberta) — conclua a revisão antes de repassar');
+    }
+    if (dto.setorId === pendencia.setorAtualId) throw new BadRequestException('A pendência já está neste setor');
+    const destino = await this.prisma.sector.findUnique({ where: { id: dto.setorId }, select: { id: true, name: true } });
+    if (!destino) throw new NotFoundException('Setor não encontrado');
+    await this.acessos.exigir(user, pendencia.setorAtualId);
+
+    const conflito = () => new ConflictException('A pendência foi alterada por outra pessoa enquanto você decidia — recarregue a tela');
+    if (dto.versao && new Date(dto.versao).getTime() !== pendencia.atualizadaEm.getTime()) throw conflito();
+
+    const comentario = dto.comentario?.trim() || undefined;
+    const descricao = `Repassada para ${destino.name}`;
+    await this.prisma.$transaction(async (tx) => {
+      const atualizou = await tx.pendencia.updateMany({
+        where: { id, atualizadaEm: pendencia.atualizadaEm },
+        data: { status: StatusPendencia.ABERTA, setorAtualId: destino.id, encerradaEm: null },
+      });
+      if (atualizou.count === 0) throw conflito();
+      await tx.tramitacao.create({
+        data: {
+          pendenciaId: id,
+          descricao,
+          autorId: user.id,
+          autorNome: user.name,
+          setorDeId: pendencia.setorAtualId,
+          setorParaId: destino.id,
+          statusDe: pendencia.status,
+          statusPara: StatusPendencia.ABERTA,
+          comentario,
+        },
+      });
+    });
+
+    const detalhe = comentario ? ` — "${comentario}"` : '';
+    await this.despachar(
+      [{ setorId: destino.id, checklistId: pendencia.checklistId, tipo: 'PENDENCIA_RECEBIDA', mensagem: `${ROTULO_CHECKLIST(pendencia.checklist)}: ${descricao}${detalhe}` }],
+      user.id,
+    );
+    await this.auditLog.log({
+      actor: user,
+      action: 'PENDENCIA_ACAO',
+      entityType: 'Pendencia',
+      entityId: id,
+      entitySnapshot: { code: `#${pendencia.checklist.numero}`, name: descricao, note: comentario },
+    });
+    return { status: StatusPendencia.ABERTA, setorAtualId: destino.id };
   }
 
   /**

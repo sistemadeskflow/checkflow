@@ -4,6 +4,7 @@ import { SkipThrottle } from '@nestjs/throttler';
 import { Role, StatusChecklist } from '@prisma/client';
 import { ChecklistsService } from './checklists.service';
 import { OrcadoService } from './orcado.service';
+import { ArquivoMedidoService } from './arquivo-medido.service';
 import { ConcluirRodadaDto, CorrigirChecklistDto, CreateChecklistDto, NotifyClientDto, ServicosDto } from './dto/checklist.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -20,6 +21,7 @@ export class ChecklistsController {
   constructor(
     private readonly checklists: ChecklistsService,
     private readonly orcadoService: OrcadoService,
+    private readonly arquivoMedidoService: ArquivoMedidoService,
   ) {}
 
   @SkipThrottle()
@@ -78,6 +80,24 @@ export class ChecklistsController {
   }
 
   /** Lê (de novo) o JDF da OP no Metrics e guarda a cópia. */
+  /** Mede os arquivos do trabalho (PitStop / Preflight+ do Prinergy) para pré-preencher a ficha. Só lê. */
+  @Get(':id/arquivo-medido')
+  arquivoMedido(@Param('id', ParseUUIDPipe) id: string) {
+    return this.arquivoMedidoService.ler(id);
+  }
+
+  /** Box "Preflight do arquivo": o que foi importado por último. */
+  @Get(':id/preflight')
+  preflight(@Param('id', ParseUUIDPipe) id: string) {
+    return this.arquivoMedidoService.obterPreflight(id);
+  }
+
+  /** Importa os erros de preflight (PitStop + Preflight+ do Prinergy) da pasta do trabalho. */
+  @Post(':id/preflight')
+  importarPreflight(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.arquivoMedidoService.importarPreflight(id, user);
+  }
+
   @Post(':id/orcado')
   buscarOrcado(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthenticatedUser) {
     return this.orcadoService.buscar(id, user);

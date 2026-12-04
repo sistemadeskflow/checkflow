@@ -201,6 +201,21 @@ describe('Recepção → fila → preenchimento → pendência entre setores (in
     await expect(pendencias.executar(pend.id, c.acoes.novoArquivo.id, { versao }, com)).rejects.toThrow(ConflictException);
   });
 
+  it('arrastar no quadro: repassa para outro setor (ABERTA, com tramitação); só quem executa no setor atual', async () => {
+    const ck = await opConferida('PROBLEMA');
+    const pend = await pendenciaDe(ck.id);
+    await expect(pendencias.mover(pend.id, { setorId: c.com.id }, com)).rejects.toThrow(ForbiddenException);
+    await expect(pendencias.mover(pend.id, { setorId: c.pcp.id }, pcp)).rejects.toThrow(BadRequestException);
+    await pendencias.mover(pend.id, { setorId: c.com.id, comentario: 'ver preço', versao: pend.atualizadaEm.toISOString() }, pcp);
+    const depois = await pendenciaDe(ck.id);
+    expect(depois.setorAtualId).toBe(c.com.id);
+    expect(depois.status).toBe('ABERTA');
+    const ultima = await prisma.tramitacao.findFirst({ where: { pendenciaId: pend.id }, orderBy: { criadaEm: 'desc' } });
+    expect(ultima).toMatchObject({ descricao: `Repassada para ${c.com.name}`, setorDeId: c.pcp.id, setorParaId: c.com.id, comentario: 'ver preço' });
+    // tela desatualizada
+    await expect(pendencias.mover(pend.id, { setorId: c.pcp.id, versao: pend.atualizadaEm.toISOString() }, com)).rejects.toThrow(ConflictException);
+  });
+
   it('avisar cliente: WhatsApp registra o aviso; e-mail exige contato com e-mail', async () => {
     const ck = await abrirOp();
     await checklists.notificarCliente(ck.id, { channel: 'WHATSAPP', message: 'Recebemos sua OP' }, recepcao);

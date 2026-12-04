@@ -331,6 +331,8 @@ npm run dev                    # API :3011  ·  web http://localhost:3010
 
 - **Prints na OP**: colar com Ctrl+V (ou arrastar/escolher) na seção "Prints / imagens" do preenchimento e da OP; legenda + elemento. Tabela `imagens_checklist` (bytea, até 8 MB, tipo pelos bytes PNG/JPG/WebP/GIF). Todos veem; remove quem enviou ou Admin/Gestor. `GET/POST/DELETE /checklists/:id/imagens`.
 - **Orçado × Ficha** (opção 1 — só comparação): `POST /checklists/:id/orcado` lê `M3Job{OP}.jdf` (parser em `dominio/jdf.ts`, fast-xml-parser) e guarda a cópia em `checklists.orcadoJdf`; a comparação roda na tela (`web/lib/orcado.ts`), ao vivo durante a edição. Cruza cliente, formato fechado, encadernação, total de páginas, páginas/cores por elemento (miolo em cadernos é somado), verniz; papel, lombada, tiragem, prazo e contato são informativos. Hot/relevo/faca/laminação não vêm no JDF.
+- **Formato fechado do JDF** (01/12): em capa dura o `Dimensions` do produto final é o papelão da capa (P26934: 268×210; miolo/arquivo 272×204). Agora cada parte traz o `formato` (TrimSize) e o formato fechado é o do miolo quando o do produto não bate com nenhum miolo; se bate (vários modelos) ou não há miolo, fica o do produto. Conferido nos 57 JDFs: corrige as capas duras P25421, P25450, P25451, P26706, P26722, P26723, P26734, P26934; kit P26727 passa de 100×150 (kit) a 105×150 (1º miolo). OP já lida: "Atualizar do Metrics".
+- **FSC** (01/12): o JDF do Metrics não tem campo de certificação — FSC só vem no nome do trabalho (`CustomerJobName`/`DescriptiveName`: "FSC - LIVRO…", "… - FSC"; ex. P26934, P26695, P26733, P26734, R09276). `lerJdf` devolve `fsc` (FSC como palavra; "MSC" não conta); a tela mostra faixa fixa no Orçado × Ficha: verde "OP FSC" ou cinza "OP não é FSC". Leituras antigas decidem pelo nome guardado.
 - **Pasta dos JDF**: Configurações › Geral (Admin) → `app_settings.jdfDir`, com "Testar pasta". Prioridade: configuração > `JDF_DIR` do .env > `\\metrics01\Metrics\RunningVersion\Server\bin\JDF`.
 - **Corrigir ficha** (checklist concluído): botão "Corrigir ficha" no cabeçalho da OP — quem executa no setor da rodada (inclusive com a OP aprovada) ou Admin/Gestor; cancelada não. `PUT /checklists/:id/correcao` regrava ficha + respostas da última rodada e o snapshot, sem mexer no fluxo; motivo obrigatório + o que mudou vão para a tramitação ("Checklist corrigido (rodada N)") e auditoria (`CHECKLIST_CORRIGIDO`).
   **Histórico de correções** (`CorrecaoChecklist`): cada correção guarda autor, data, motivo, as mudanças campo a campo com valor antigo → novo (nomes do Banco Mestre, elementos e itens da conferência) e a ficha + respostas inteiras de antes. Aparece na página da OP (`HistoricoCorrecoes`).
@@ -384,3 +386,43 @@ Problema: depois do checklist o cliente manda alterações em vários dias (1 p�
 - "Abrir" sem abridor instalado: se o navegador não perde o foco em 2 s, o CheckFlow mostra o passo a passo com o botão "Baixar o instalador" (lembra no navegador quando já funcionou). Instalador aceita `/todos` (todos os usuários, admin), `/silencioso` (GPO) e `/remover`.
 - Correções do abridor (30/11): laço infinito no PowerShell 5.1 (`Split-Path -LiteralPath -Parent` não existe) → usa System.IO.Path; roda via `conhost --headless` (sem janela); procura a pasta "OP_DESCRICAO" do Prinergy (`Jobs\P26657` → `Jobs\P26657_CATALOGO INPOL`). A API também resolve a pasta real ao abrir a OP (`dominio/pasta-real.ts`, limite 3 s).
 - Caminho que se perde no meio (alteração Jobs\P26657\UserDefinedFolders\... com a pasta real P26657_CATALOGO INPOL): abridor e API resolvem trecho a trecho; `{op}` da pasta de alterações usa o nome real da pasta da OP quando ela fica na pasta dos trabalhos. Reinstalar o abridor.
+
+## 13. Acesso de outros PCs da rede — 01/12/2026
+
+- Endereço: `http://ME-00274N:3010` (nome da máquina; o IP 192.168.1.193 é DHCP e pode mudar).
+- Web: `lib/endereco-api.ts` troca `localhost` do `NEXT_PUBLIC_API_URL` pelo nome/IP pelo qual a página foi aberta (fetch, imagens e socket).
+- API: CORS e socket.io aceitam `WEB_ORIGIN` (lista por vírgula) + a porta do web vinda da rede local (nome sem ponto, 10.x, 172.16–31.x, 192.168.x) — `common/origens-permitidas.ts`. Site de fora/IP público/outra porta: recusado.
+- `next.config.ts`: `allowedDevOrigins` = nome e IPs desta máquina (o `next dev` bloqueia outro endereço).
+- Firewall: regra do Windows já libera o Node.js (entrada, perfil Domínio). Se outro PC não abrir: `New-NetFirewallRule -DisplayName "CheckFlow 3010-3011" -Direction Inbound -Protocol TCP -LocalPort 3010,3011 -Action Allow -Profile Domain,Private` (PowerShell como admin).
+- Esta máquina precisa ficar ligada com a API e o web rodando. Cada PC que for usar "Abrir pasta" instala o abridor (link na tela).
+
+## 14. Repassar arrastando no quadro (Conferência por setor) — 02/12/2026
+
+- Arrastar o cartão para a coluna de outro setor abre a confirmação (comentário opcional) e chama `POST /pendencias/:id/mover`.
+- A pendência fica **ABERTA** ("Aguardando decisão") no setor escolhido, o setor recebe o aviso e a linha do tempo registra "Repassada para <setor>". A auditoria também registra o repasse.
+- Só arrasta quem **executa** no setor em que a pendência está. Não dá para repassar com rodada aberta (EM_REVISAO). Tela desatualizada → 409.
+- O cartão muda de coluna na hora; se a API recusar, volta.
+
+## 15. Ler do arquivo (PitStop / Preflight+ do Prinergy) — 03/12/2026
+
+- Botão **"Ler do arquivo (PitStop / Prinergy)"** em Dados Técnicos, no preenchimento. `GET /checklists/:id/arquivo-medido` só lê, não grava nada.
+- Pasta: o endereço de rede da OP (ou pasta-base + nº da OP), resolvida até a pasta do trabalho (`Jobs\P26372_…`).
+- Fontes:
+  - **PitStop** (`UserDefinedFolders\PitStop\Sistema\checklist_P{n}.json`): componente, páginas, formato, coloridas × PB (`rotulo` 4x4/1x0/misto), cores especiais, verificações com problema e avisos do relatório. É a fonte principal.
+  - **Preflight+** (`preflight+\*_OrigFileRep_en.xml`, callas): páginas, refile (TrimBox), sangria (BleedBox − TrimBox) e chapas por página. Fica de reserva: com PitStop, nenhum vem marcado; sem PitStop, só o mais recente de cada elemento vem marcado. Revisões (REV…) e partes (.pN) não são sugeridas.
+- Chapas técnicas não contam como cor: HOT STAMP → hot stamping, FACA/corte → faca especial, verniz → verniz, relevo → aviso; marca de dobra é ignorada.
+- A janela lista os arquivos; quem preenche escolhe o elemento de cada um (ou "não usar" / "só acabamento"). "Aplicar na ficha" preenche só o formulário:
+  - formato fechado e total de páginas pelo miolo; formato aberto = dobro da largura do fechado, mesma altura;
+  - sangria;
+  - por elemento: páginas somadas, formato (folha bem mais larga que o miolo vai para o formato aberto) e cores;
+  - acabamentos e Pantone.
+- Cor especial que não existe no Banco Mestre é cadastrada. Tudo continua editável e há **Desfazer**. O Orçado × Ficha compara na hora.
+
+## 16. Box "Preflight do arquivo" — 03/12/2026
+
+- Box na tela da OP e no preenchimento (abaixo do Orçado × Ficha). "Importar do PitStop / Prinergy" chama `POST /checklists/:id/preflight`, que lê a pasta do trabalho e guarda uma cópia na OP (`preflightArquivo`, `preflightLidoEm`, migração 20261203150000). `GET` devolve o que foi importado; todos os setores veem. Auditoria: PREFLIGHT_IMPORTADO.
+- Fontes:
+  - **PitStop:** a 1ª página do `_relatorio.pdf` de cada arquivo normalizado (`2 Normalizados`), lida com o pdf-parse. Já vem em português, em Erros / Avisos / Informações / Correções, com "(Nx nas páginas …)". Somam-se as verificações com problema do `checklist_P{n}.json`. Sem o PDF, usa o resumo do JSON.
+  - **Preflight+:** `<results><hits rule_id severity>` de cada `*_OrigFileRep_en.xml`, com o nome da regra do perfil. As regras comuns são traduzidas (resolução, texto < 4,5 pt, cor de registro, RGB, Lab/ICC, tamanhos diferentes…) e as páginas compactadas (1-3,7).
+- O box mostra primeiro os arquivos com erro, depois os com aviso. Informações e correções do PitStop ficam recolhidas, assim como os arquivos sem problema.
+- No preenchimento, **"Copiar para Problemas no arquivo"** (opcional: incluir avisos) acrescenta o texto ao campo, que continua editável. Lembrete: problema no arquivo segue para o PCP ao concluir.

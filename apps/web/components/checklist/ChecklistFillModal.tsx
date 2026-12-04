@@ -16,6 +16,7 @@ import FichaTecnicaForm, {
 } from "./FichaTecnicaForm";
 import ImagensChecklist from "./ImagensChecklist";
 import OrcadoJdf from "./OrcadoJdf";
+import PreflightArquivo from "./PreflightArquivo";
 import ServicosOp from "./ServicosOp";
 import type { ChecklistDetalhe, Rodada } from "@/lib/types";
 
@@ -223,10 +224,25 @@ export default function ChecklistFillModal({
             clienteNome={checklist.client.name}
             ficha={ficha}
           />
+          <PreflightArquivo
+            checklistId={checklist.id}
+            onCopiarProblemas={(texto) =>
+              setFicha((f) => ({
+                ...f,
+                data: {
+                  ...f.data,
+                  problemasArquivo: [f.data.problemasArquivo?.trim(), texto]
+                    .filter(Boolean)
+                    .join("\n"),
+                },
+              }))
+            }
+          />
           <FichaTecnicaForm
             value={ficha}
             onChange={setFicha}
             enderecoRede={checklist.enderecoRede}
+            lerArquivo={checklist.id}
             aviso={{
               checklistId: checklist.id,
               op: checklist.referencia,

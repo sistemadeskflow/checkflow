@@ -296,6 +296,9 @@ model Checklist {
   /// orçado lido do JDF do Metrics (cópia do momento da leitura — o Metrics regrava o arquivo)
   orcadoJdf           Json?
   orcadoLidoEm        DateTime?
+  /// erros/avisos de preflight dos arquivos (PitStop + Preflight+ do Prinergy), cópia do momento da importação
+  preflightArquivo    Json?
+  preflightLidoEm     DateTime?
 
   client        Client              @relation(fields: [clientId], references: [id])
   versao        ModeloVersao        @relation(fields: [versaoId], references: [id])

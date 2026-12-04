@@ -14,11 +14,15 @@ export interface ParteOrcada {
   papel: string | null;
   gramatura: number | null;
   impressao: string | null;
+  /** formato refilado da parte (no revestimento de capa dura: o papelão); leituras antigas não têm */
+  formato?: { larguraMm: number; alturaMm: number } | null;
 }
 
 export interface OrcadoJdf {
   op: string;
   trabalho: string | null;
+  /** certificado FSC (vem do nome do trabalho no Metrics); leituras antigas não têm o campo */
+  fsc?: boolean;
   cliente: string | null;
   clienteCodigo: string | null;
   contato: { nome: string; telefone: string | null } | null;
@@ -30,6 +34,9 @@ export interface OrcadoJdf {
   partes: ParteOrcada[];
   geradoEm: string | null;
 }
+
+/** OP FSC? Usa o campo do JDF; leitura antiga (sem o campo) decide pelo nome do trabalho. */
+export const opFsc = (orcado: OrcadoJdf) => orcado.fsc ?? /(^|[^A-Z0-9])FSC([^A-Z0-9]|$)/i.test(orcado.trabalho ?? '');
 
 export interface OrcadoDaOp {
   orcado: OrcadoJdf | null;

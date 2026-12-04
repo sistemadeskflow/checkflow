@@ -17,6 +17,7 @@ import AlteracoesDaOp from "@/components/alteracoes/AlteracoesDaOp";
 import ServicosOp from "@/components/checklist/ServicosOp";
 import MasterDataMultiSelect from "@/components/ui/MasterDataMultiSelect";
 import OrcadoJdf from "@/components/checklist/OrcadoJdf";
+import PreflightArquivo from "@/components/checklist/PreflightArquivo";
 import PainelPendencia from "@/components/pendencia/PainelPendencia";
 import { Selo, cartaoStyle } from "@/components/ui/form";
 import { ApiError } from "@/lib/api";
@@ -262,6 +263,7 @@ function Conteudo({
             clienteNome={checklist.client.name}
             ficha={fichaSalva}
           />
+          <PreflightArquivo checklistId={checklist.id} />
           <ImagensChecklist
             checklistId={checklist.id}
             elementos={checklist.ficha?.elements.map((e) => e.nome)}

@@ -2,14 +2,15 @@
 
 import { io, type Socket } from 'socket.io-client';
 
-const SOCKET_URL = (process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3011/api').replace(/\/api\/?$/, '');
+import { enderecoApi } from './endereco-api';
 
 let socket: Socket | null = null;
 
 /** Socket singleton — autenticado via cookie httpOnly (mesmo mecanismo do fetch da API). */
 export function getSocket(): Socket {
   if (!socket) {
-    socket = io(SOCKET_URL, {
+    // mesmo host da API (aberta de outro PC, troca localhost pelo nome/IP da página)
+    socket = io(enderecoApi().replace(/\/api\/?$/, ''), {
       withCredentials: true,
       autoConnect: true,
       reconnection: true,

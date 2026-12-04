@@ -4,6 +4,7 @@ import MasterDataSelect from "@/components/ui/MasterDataSelect";
 import CoresFrenteVerso from "@/components/ui/CoresFrenteVerso";
 import NotifyClientButtons from "@/components/NotifyClientButtons";
 import EnderecoRede from "./EnderecoRede";
+import LerDoArquivo from "./LerDoArquivo";
 import type {
   Client,
   FichaTecnica,
@@ -423,6 +424,7 @@ export default function FichaTecnicaForm({
   readOnly,
   enderecoRede,
   aviso,
+  lerArquivo,
 }: {
   value: FichaEdicao;
   onChange: (v: FichaEdicao) => void;
@@ -431,6 +433,8 @@ export default function FichaTecnicaForm({
   aviso?: { checklistId: string; op: string; client: Client };
   /** endereço de rede da OP (recepção) — mostrado em Dados Técnicos com o botão Abrir */
   enderecoRede?: string;
+  /** id da OP — liga o "Ler do arquivo" (PitStop / Preflight+ do Prinergy) no preenchimento */
+  lerArquivo?: string;
 }) {
   const { data, elements } = value;
 
@@ -503,6 +507,14 @@ export default function FichaTecnicaForm({
                   <EnderecoRede caminho={enderecoRede} ajuda />
                 </div>
               </Field>
+            )}
+
+            {lerArquivo && !readOnly && (
+              <LerDoArquivo
+                checklistId={lerArquivo}
+                value={value}
+                onChange={onChange}
+              />
             )}
 
             <div className="grid grid-cols-2 gap-3">

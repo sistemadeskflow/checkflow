@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { SkipThrottle } from '@nestjs/throttler';
 import { PendenciasService } from './pendencias.service';
 import { ExecutarAcaoDto } from './dto/executar-acao.dto';
+import { MoverPendenciaDto } from './dto/mover-pendencia.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
@@ -39,5 +40,11 @@ export class PendenciasController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.pendencias.executar(id, acaoId, dto, user);
+  }
+
+  /** Repassar para outro setor (arrastar o cartão no quadro). */
+  @Post(':id/mover')
+  mover(@Param('id', ParseUUIDPipe) id: string, @Body() dto: MoverPendenciaDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.pendencias.mover(id, dto, user);
   }
 }

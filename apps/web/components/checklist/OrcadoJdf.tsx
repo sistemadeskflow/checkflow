@@ -4,7 +4,7 @@ import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { ApiError } from '@/lib/api';
 import { useBuscarOrcado, useMasterData, useOrcado } from '@/lib/hooks';
-import { compararComFicha, ENCADERNACAO_JDF, type Situacao } from '@/lib/orcado';
+import { compararComFicha, ENCADERNACAO_JDF, opFsc, type Situacao } from '@/lib/orcado';
 import { dataHora } from '@/lib/rotulos';
 import type { FichaEdicao } from './FichaTecnicaForm';
 
@@ -74,6 +74,36 @@ export default function OrcadoJdf({ checklistId, clienteNome, ficha }: { checkli
           <i className={buscar.isPending ? 'ri-loader-4-line animate-spin' : 'ri-download-cloud-2-line'} /> {orcado ? 'Atualizar do Metrics' : 'Buscar no Metrics'}
         </button>
       </div>
+
+      {/* FSC em destaque (sempre visível): o Metrics só informa no nome do trabalho */}
+      {orcado &&
+        (opFsc(orcado) ? (
+          <div
+            className="mx-3 mb-2.5 px-3 py-2 rounded-md flex items-center gap-2 text-[13px]"
+            // verde FSC (o --c-ok do tema é azul)
+            style={{ background: 'color-mix(in srgb, var(--c-success) 12%, transparent)', border: '2px solid var(--c-success)', color: 'var(--c-success)' }}
+            data-testid="op-fsc"
+            data-fsc="sim"
+          >
+            <i className="ri-plant-fill text-[20px]" />
+            <span>
+              <b className="text-[14px] tracking-wide">OP FSC</b>
+              <span style={{ color: 'var(--text-2)' }}> — trabalho certificado: conferir papel FSC e aplicação do selo/logo FSC.</span>
+            </span>
+          </div>
+        ) : (
+          <div
+            className="mx-3 mb-2.5 px-3 py-1.5 rounded-md flex items-center gap-2 text-[12px]"
+            style={{ background: 'var(--bg-2)', border: '1px solid var(--border)', color: 'var(--text-2)' }}
+            data-testid="op-fsc"
+            data-fsc="nao"
+          >
+            <i className="ri-plant-line text-[16px]" style={{ color: 'var(--text-3)' }} />
+            <span>
+              <b>OP não é FSC</b> — o trabalho não está como FSC no Metrics; não aplicar selo FSC.
+            </span>
+          </div>
+        ))}
 
       {orcado && aberto && (
         <div className="px-3 pb-3 space-y-2">

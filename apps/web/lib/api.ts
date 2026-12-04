@@ -1,4 +1,7 @@
-export const API_URL =process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3011/api';
+import { enderecoApi } from './endereco-api';
+
+/** Base da API — calculada na hora (funciona aberta de outro PC da rede). */
+export const apiUrl = () => enderecoApi();
 
 export class ApiError extends Error {
   constructor(
@@ -10,7 +13,7 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const res = await fetch(`${API_URL}${path}`, {
+  const res = await fetch(`${apiUrl()}${path}`, {
     ...options,
     credentials: 'include',
     headers: {

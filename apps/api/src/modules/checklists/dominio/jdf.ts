@@ -26,11 +26,15 @@ export interface ParteOrcada {
   gramatura: number | null;
   /** como o Metrics descreve a impressão (ex.: "Impressao REV 4x4") */
   impressao: string | null;
+  /** formato refilado da parte (TrimSize); no revestimento de capa dura é o tamanho do papelão */
+  formato: { larguraMm: number; alturaMm: number } | null;
 }
 
 export interface OrcadoJdf {
   op: string;
   trabalho: string | null;
+  /** trabalho certificado FSC — o Metrics só informa no nome ("FSC - LIVRO…", "… - FSC") */
+  fsc: boolean;
   cliente: string | null;
   clienteCodigo: string | null;
   contato: { nome: string; telefone: string | null } | null;
@@ -95,6 +99,15 @@ function tipoDaParte(nome: string, productType: string | undefined): TipoParteOr
 
 export class JdfInvalidoError extends Error {}
 
+/** "771.02 578.27" (pontos) → { larguraMm, alturaMm }; null se não vier. */
+function medida(valor: string | undefined) {
+  const [l, a] = (valor ?? '').trim().split(/\s+/).map(Number);
+  return l > 0 && a > 0 ? { larguraMm: ptParaMm(l), alturaMm: ptParaMm(a) } : null;
+}
+
+/** FSC como palavra no nome do trabalho (não pega "MSC", "FSCA"…). */
+export const ehFsc = (...nomes: (string | null | undefined)[]) => nomes.some((n) => !!n && /(^|[^A-Z0-9])FSC([^A-Z0-9]|$)/i.test(n));
+
 export function lerJdf(xml: string): OrcadoJdf {
   let doc: No;
   try {
@@ -124,7 +137,6 @@ export function lerJdf(xml: string): OrcadoJdf {
   const telefone = filhos(contato, 'ComChannel').find((c) => attr(c, 'ChannelType') === 'Phone');
   const final = filhos(linksRaiz, 'ComponentLink').find((l) => attr(l, 'Usage') === 'Output');
   const produtoFinal = ref(final);
-  const dimensoes = (attr(produtoFinal, 'Dimensions') ?? '').split(/\s+/).map(Number);
   const encadernacao = descendentes(raiz, 'BindingType')[0];
   const lombadas = descendentes(raiz, 'StripCellParams').map((s) => numero(attr(s, 'Spine'))).filter((v): v is number => v !== null && v > 0);
   const criado = filhos(filhos(raiz, 'AuditPool')[0], 'Created')[0];
@@ -164,6 +176,11 @@ export function lerJdf(xml: string): OrcadoJdf {
       papel: attr(papel, 'Brand') ?? attr(papel, 'DescriptiveName') ?? null,
       gramatura: numero(attr(papel, 'Weight')),
       impressao: (attr(folha, 'DescriptiveName') ?? '').replace(/-\d+$/, '') || null,
+      formato: medida(
+        descendentes(produto, 'StripCellParams')
+          .map((p) => attr(p, 'TrimSize'))
+          .find(Boolean),
+      ),
     };
     const existente = grupos.get(chave);
     if (!existente) {
@@ -177,18 +194,29 @@ export function lerJdf(xml: string): OrcadoJdf {
     existente.vernizes = unicos([...existente.vernizes, ...parte.vernizes]);
   }
 
+  // formato fechado = o do miolo (o arquivo). Em capa dura o "Dimensions" do produto final é o
+  // papelão da capa (ex.: miolo 272×204, capa 268×210): se ele não bate com nenhum miolo, vale o
+  // miolo. Se bate (ex.: vários modelos 150×210 e 105×150), ou não há miolo, fica o do produto.
+  const partes = [...grupos.values()];
+  const doProduto = medida(attr(produtoFinal, 'Dimensions'));
+  const formatosMiolo = partes.filter((p) => p.tipo === 'MIOLO' && p.formato).map((p) => p.formato!);
+  const igual = (a: { larguraMm: number; alturaMm: number }, b: { larguraMm: number; alturaMm: number }) => a.larguraMm === b.larguraMm && a.alturaMm === b.alturaMm;
+  const formatoFechado = doProduto && (!formatosMiolo.length || formatosMiolo.some((m) => igual(m, doProduto))) ? doProduto : (formatosMiolo[0] ?? doProduto);
+
+  const trabalho = attr(cliente, 'CustomerJobName') ?? attr(raiz, 'DescriptiveName') ?? null;
   return {
     op: attr(raiz, 'JobID') ?? '',
-    trabalho: attr(cliente, 'CustomerJobName') ?? attr(raiz, 'DescriptiveName') ?? null,
+    trabalho,
+    fsc: ehFsc(attr(cliente, 'CustomerJobName'), attr(raiz, 'DescriptiveName')),
     cliente: attr(empresa, 'OrganizationName') ?? null,
     clienteCodigo: attr(cliente, 'CustomerID') ?? null,
     contato: pessoa ? { nome: attr(pessoa, 'DescriptiveName') ?? attr(pessoa, 'FirstName') ?? '', telefone: attr(telefone, 'Locator') ?? null } : null,
     prazo: attr(filhos(poolRaiz, 'NodeInfo')[0], 'LastEnd') ?? null,
     tiragem: numero(attr(final, 'Amount')),
-    formatoFechado: dimensoes.length >= 2 && dimensoes[0] > 0 ? { larguraMm: ptParaMm(dimensoes[0]), alturaMm: ptParaMm(dimensoes[1]) } : null,
+    formatoFechado,
     encadernacao: attr(encadernacao, 'Actual') ?? null,
     lombadaMm: lombadas.length ? ptParaMm(Math.max(...lombadas)) : null,
-    partes: [...grupos.values()],
+    partes,
     geradoEm: attr(criado, 'TimeStamp') ?? null,
   };
 }

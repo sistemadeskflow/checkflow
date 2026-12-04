@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { API_URL, ApiError } from '@/lib/api';
+import { apiUrl, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useAdicionarImagem, useImagens, useRemoverImagem } from '@/lib/hooks';
 import { dataHora } from '@/lib/rotulos';
@@ -20,7 +20,7 @@ function lerComoDataUrl(arquivo: File) {
   });
 }
 
-const urlDa = (checklistId: string, imagemId: string) => `${API_URL}/checklists/${checklistId}/imagens/${imagemId}`;
+const urlDa = (checklistId: string, imagemId: string) => `${apiUrl()}/checklists/${checklistId}/imagens/${imagemId}`;
 
 /**
  * Prints da OP (ex.: a tela do verniz localizado ou do hot stamping): clica na área e cola com
