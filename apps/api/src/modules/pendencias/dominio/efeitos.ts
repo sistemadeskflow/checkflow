@@ -1,12 +1,13 @@
 import { BadRequestException } from '@nestjs/common';
-import { AcaoFluxo, EfeitoAcao, Prisma, StatusChecklist, StatusPendencia } from '@prisma/client';
+import { AcaoFluxo, EfeitoAcao, PartePendencia, Prisma, StatusChecklist, StatusPendencia } from '@prisma/client';
 import { abrirRodada } from '../../checklists/dominio/rodadas';
 import { descreverProblema, problemasEmAberto } from './problemas';
 import { paraNumero } from '../../checklists/dominio/avaliacao';
 
 export interface ContextoEfeito {
   tx: Prisma.TransactionClient;
-  pendencia: { id: string; checklistId: string; setorAtualId: string };
+  /** `parte` ARQUIVO não decide os itens da conferência — esses são da pendência da estrutura */
+  pendencia: { id: string; checklistId: string; setorAtualId: string; parte: PartePendencia };
   acao: Pick<AcaoFluxo, 'nome' | 'setorDestinoId' | 'efeito'>;
   comentario?: string;
   dados: Record<string, string>;
@@ -78,11 +79,12 @@ export const EFEITOS: Record<EfeitoAcao, Efeito> = {
   },
 
   ACEITAR_DIVERGENCIA: async (ctx) => {
-    await aceitarProblemas(ctx);
+    if (ctx.pendencia.parte !== PartePendencia.ARQUIVO) await aceitarProblemas(ctx);
     return resolvida;
   },
 
   RESOLVER: async (ctx) => {
+    if (ctx.pendencia.parte === PartePendencia.ARQUIVO) return resolvida;
     const rodada = await ultimaRodadaConcluida(ctx);
     const abertos = problemasEmAberto(rodada.respostas);
     if (abertos.length) {

@@ -394,6 +394,12 @@ export class AlteracoesService {
       if (count === 0)
         throw new ConflictException('Esta alteração mudou — recarregue a tela');
     });
+    // arte nova pronta: o card do arquivo volta para a conferência até o cliente aprovar a REV
+    await this.pendencias.revisaoParaAprovacao(
+      alteracao.checklistId,
+      alteracao.numero,
+      user,
+    );
     const atual = await this.detalhe(id);
     await this.auditar(user, 'ALTERACAO_CONCLUIDA', atual, {
       resultado: atual.resultado,

@@ -90,7 +90,7 @@ export default function FilaPage() {
                       <i className="ri-refresh-line" /> revisão {r.numero}
                     </span>
                   )}
-                  <ServicosOp ids={r.checklist.servicosIds} pequeno />
+                  <ServicosOp ids={r.checklist.servicosIds} feitos={r.checklist.servicosRealizados} pequeno />
                 </div>
                 <div className="mt-0.5">
                   <EnderecoRede caminho={r.checklist.enderecoRede} pequeno />

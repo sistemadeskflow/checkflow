@@ -39,7 +39,7 @@ function nomeDoOp(modelo: string, numero: string, pastaDaOp: string): string {
   return comecaComOp && antesDoOp.toLowerCase() === paiDaOp.toLowerCase() ? nomePastaOp : numero;
 }
 
-export function montarPastaAlteracao(base: string | null | undefined, op: string, rev: number, pastaDaOp: string): string {
+export function montarPastaAlteracao(base: string | null | undefined, op: string, rev: number | string, pastaDaOp: string): string {
   const modelo = base?.trim();
   const numero = op.trim();
   if (!modelo) return pastaDaOp.trim() ? juntar(pastaDaOp.trim(), `REV${rev}`) : '';

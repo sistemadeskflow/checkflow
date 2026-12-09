@@ -39,6 +39,11 @@ export interface ArquivoMedido {
   coresVerso: string[];
   paginasColoridas: number | null;
   paginasPb: number | null;
+  /**
+   * Quais páginas são só preto, na numeração do trabalho (página solta "pag_06" → 6; arquivo
+   * único → página do PDF). [] = nenhuma; null = o PitStop contou mas não diz quais.
+   */
+  paginasSoPreto: number[] | null;
   /** resumo das cores ("4x4", "misto (51 color., 1 PB)", "1x0"…) */
   resumoCores: string;
   /** acabamentos indicados por chapa técnica ou pelo nome do arquivo */
@@ -61,7 +66,7 @@ export const nomeChapa = (n: string) => CHAPAS[n.trim().toLowerCase()] ?? n.trim
 /** Chapa que não é tinta: acabamento (vira marcação na ficha) ou guia técnica (ignorada). */
 const CHAPA_ACABAMENTO: [RegExp, AcabamentoArquivo][] = [
   [/hot\s*stamp|^hot$/i, 'HOT_STAMPING'],
-  [/verniz|varnish|^uv/i, 'VERNIZ'],
+  [/verniz|varnish|^uv\b/i, 'VERNIZ'],
   [/relevo|emboss/i, 'RELEVO'],
   [/faca|corte|cut\s*contour|die\s*line|dieline/i, 'FACA'],
 ];
@@ -146,9 +151,107 @@ function coresPitStop(rotulo: string | undefined, coloridas: number, especiais: 
   return [ordenarCores([...frente, ...extra]), verso.length ? ordenarCores([...verso, ...extra]) : []];
 }
 
+/** Arquivo que entrou no PitStop mas não tem medição (ainda processando ou falhou). */
+export interface PendentePitStop {
+  nome: string;
+  componente: string | null;
+  produto: string | null;
+  /** "em andamento", "erro: …" */
+  motivo: string;
+  /** relatório do Preflight+ usado no lugar (mesmas páginas no nome); null = ficou de fora */
+  cobertoPor: string | null;
+}
+
+/**
+ * Páginas indicadas no nome do arquivo, normalizadas para comparar nomes de origens diferentes:
+ * "offline_#08_pag_41" e "P26767-JORNAL-p-41" → "41"; "pag_02_03" e "p-02E03" → "2,3";
+ * "pag_16a20" e "p-16a20" → "16,17,18,19,20". null quando o nome não traz páginas.
+ */
+export function paginasDoNome(nome: string): string | null {
+  const base = nome.replace(/\.pdf$/i, '');
+  const re = /(?:^|[^a-z])(?:pag(?:ina)?s?[\s._-]*|pg[\s._-]*|p[\s._-]+)(\d{1,4}(?:\s*(?:a|ate|até|e|_|-|,)\s*\d{1,4})*)/gi;
+  let ultimo: string | null = null;
+  for (const m of base.matchAll(re)) ultimo = m[1];
+  if (!ultimo) return null;
+  // números e separadores alternados: "a"/"até"/"-" é intervalo; "e"/"_"/"," separa páginas soltas
+  const numeros = ultimo.split(/\s*(?:ate|até|a|e|_|-|,)\s*/i).map(Number);
+  const seps = [...ultimo.matchAll(/\s*(ate|até|a|e|_|-|,)\s*/gi)].map((s) => s[1].toLowerCase());
+  const paginas = new Set<number>();
+  numeros.forEach((n, i) => {
+    if (i > 0 && ['a', 'ate', 'até', '-'].includes(seps[i - 1])) {
+      for (let p = numeros[i - 1] + 1; p <= n && p - numeros[i - 1] <= 2000; p++) paginas.add(p);
+    } else paginas.add(n);
+  });
+  return [...paginas].sort((a, b) => a - b).join(',');
+}
+
+/**
+ * Número de cada página do arquivo no trabalho: as páginas do nome quando batem com a quantidade
+ * ("pag_16a20" com 5 páginas → 16…20); senão 1…N (o arquivo é o trabalho inteiro).
+ */
+export function numeracao(nome: string, paginas: number): number[] {
+  const doNome = paginasDoNome(nome)?.split(',').map(Number) ?? [];
+  return doNome.length === paginas ? doNome : Array.from({ length: paginas }, (_, i) => i + 1);
+}
+
+/**
+ * O PitStop só conta coloridas × PB por arquivo. Quando um arquivo misto não diz quais páginas são
+ * só preto, usa as chapas por página do Preflight+ do mesmo arquivo (mesmas páginas no nome, ou a
+ * mesma quantidade) — mas só se a conta de PB bater com a do PitStop, que mede a tinta de verdade.
+ */
+export function completarPaginasPb(pitstop: ArquivoMedido[], preflight: ArquivoMedido[]): ArquivoMedido[] {
+  return pitstop.map((a) => {
+    if (a.paginasSoPreto !== null || !a.paginasPb) return a;
+    const chave = paginasDoNome(a.nome);
+    const candidatos = preflight.filter((p) => p.paginas === a.paginas && p.paginasSoPreto?.length === a.paginasPb);
+    const par = candidatos.find((p) => chave && paginasDoNome(p.nome) === chave) ?? (candidatos.length === 1 ? candidatos[0] : undefined);
+    if (!par?.paginasSoPreto) return a;
+    const deles = numeracao(par.nome, par.paginas);
+    const nossos = numeracao(a.nome, a.paginas);
+    return { ...a, paginasSoPreto: par.paginasSoPreto.map((n) => nossos[deles.indexOf(n)]).filter((n) => n !== undefined) };
+  });
+}
+
+/**
+ * Cobre as pendências do PitStop com o relatório do Preflight+ das mesmas páginas: a linha do
+ * Preflight+ é COPIADA para o lugar do arquivo do PitStop (nome e elemento dele, entra na soma, com
+ * aviso). O relatório original continua na reserva do Preflight+, que segue com todas as páginas
+ * que o Prinergy mediu — tirá-lo de lá fazia o Prinergy parecer ter contado uma página a menos.
+ */
+export function cobrirPendentes(pendentes: PendentePitStop[], preflight: ArquivoMedido[]): { pendentes: PendentePitStop[]; substitutos: ArquivoMedido[] } {
+  const porPaginas = new Map<string, ArquivoMedido[]>();
+  for (const a of preflight) {
+    const chave = paginasDoNome(a.nome);
+    if (chave) porPaginas.set(chave, [...(porPaginas.get(chave) ?? []), a]);
+  }
+  const substitutos: ArquivoMedido[] = [];
+  const resultado = pendentes.map((p) => {
+    const chave = paginasDoNome(p.nome);
+    // vários relatórios com as mesmas páginas = versões; vem do mais recente para o mais antigo
+    const a = chave ? porPaginas.get(chave)?.[0] : undefined;
+    if (!a) return p;
+    substitutos.push({
+      ...a,
+      id: `PENDENTE:${p.produto ?? ''}:${p.nome}`,
+      nome: p.nome,
+      componente: p.componente,
+      produto: p.produto,
+      sugestao: p.componente && p.componente !== 'Outro' ? p.componente : sugerirElemento(p.nome, a.paginas).sugestao,
+      tipoSugerido: /miolo/i.test(p.componente ?? '') ? 'CADERNO' : a.tipoSugerido,
+      // a soma de coloridas × PB do elemento não pode perder a página (folha do Preflight+ não conta)
+      paginasPb: a.paginasSoPreto?.length ?? null,
+      paginasColoridas: a.paginasSoPreto ? a.paginas - a.paginasSoPreto.length : null,
+      avisos: [`PitStop ainda sem medição (${p.motivo}) — medida do Preflight+ do Prinergy (${a.nome})`, ...a.avisos],
+    });
+    return { ...p, cobertoPor: a.nome };
+  });
+  return { pendentes: resultado, substitutos };
+}
+
 /** Lê os `checklist_P{n}.json` do PitStop (um por produto). */
-export function lerPitStop(jsons: { arquivo: string; conteudo: string }[]): { arquivos: ArquivoMedido[]; erros: string[] } {
+export function lerPitStop(jsons: { arquivo: string; conteudo: string }[]): { arquivos: ArquivoMedido[]; pendentes: PendentePitStop[]; erros: string[] } {
   const arquivos: ArquivoMedido[] = [];
+  const pendentes: PendentePitStop[] = [];
   const erros: string[] = [];
   for (const { arquivo, conteudo } of jsons) {
     let doc: { produto?: string; itens?: Record<string, ItemPitStop> };
@@ -162,7 +265,14 @@ export function lerPitStop(jsons: { arquivo: string; conteudo: string }[]): { ar
       const m = item.medicao;
       const nome = item.nome_final || item.nome || '(sem nome)';
       if (!m || m.erro || !m.paginas) {
-        erros.push(`PitStop: ${nome} sem medição${m?.erro ? ` (${m.erro.slice(0, 120)})` : ''}`);
+        // não some da conta: vira pendência (o Preflight+ das mesmas páginas pode cobrir)
+        pendentes.push({
+          nome: item.nome || nome,
+          componente: item.componente?.trim() || null,
+          produto: doc.produto ?? null,
+          motivo: m?.erro ? `erro: ${m.erro.slice(0, 120)}` : item.status || 'sem medição',
+          cobertoPor: null,
+        });
         continue;
       }
       const coloridas = m.miolo?.coloridas ?? null;
@@ -194,6 +304,8 @@ export function lerPitStop(jsons: { arquivo: string; conteudo: string }[]): { ar
         coresVerso: verso,
         paginasColoridas: coloridas,
         paginasPb: pb,
+        // tudo colorido ou tudo PB dá para saber quais; misto fica para o Preflight+ completar
+        paginasSoPreto: pb === 0 ? [] : coloridas === 0 && pb ? numeracao(item.nome || nome, m.paginas) : null,
         resumoCores,
         acabamentos: [...acabamentos],
         avisos: [
@@ -206,7 +318,7 @@ export function lerPitStop(jsons: { arquivo: string; conteudo: string }[]): { ar
       });
     }
   }
-  return { arquivos, erros };
+  return { arquivos, pendentes, erros };
 }
 
 // ─── Preflight+ (Prinergy) ───────────────────────────────────────────────────
@@ -258,6 +370,7 @@ export function lerPreflight(arquivo: string, xml: string): ArquivoMedido {
   const ehCor = (c: string[]) => c.some((x) => x !== 'Preto');
   const coloridas = chapasPorPagina.filter(ehCor).length;
   const pb = total - coloridas;
+  const numeros = numeracao(nome, total);
 
   // folha de 1–2 páginas: página 1 = frente, página 2 = verso; caderno: todas as cores nos dois lados
   let frente: string[];
@@ -294,6 +407,7 @@ export function lerPreflight(arquivo: string, xml: string): ArquivoMedido {
     coresVerso: verso,
     paginasColoridas: total > 2 ? coloridas : null,
     paginasPb: total > 2 ? pb : null,
+    paginasSoPreto: chapasPorPagina.flatMap((c, i) => (ehCor(c) ? [] : [numeros[i]])),
     resumoCores: total > 2 && coloridas && pb ? `misto (${coloridas} color., ${pb} PB)` : resumo(frente, verso),
     acabamentos: [...acabamentos],
     avisos,

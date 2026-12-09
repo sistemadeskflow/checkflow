@@ -182,6 +182,182 @@ describe('Recepção → fila → preenchimento → pendência entre setores (in
     expect(pend.motivo).toContain('Sangria');
   });
 
+  /** Pré conclui com problema de arquivo (ficha) E de estrutura (nº de páginas). */
+  async function opArquivoEEstrutura() {
+    const ck = await abrirOp();
+    await checklists.assumir(ck.id, pre);
+    await checklists.salvarFicha(ck.id, { problemasArquivo: 'imagem em 150 ppi' }, pre);
+    await checklists.concluir(ck.id, { respostas: respostas('PROBLEMA') }, pre);
+    const lista = await prisma.pendencia.findMany({ where: { checklistId: ck.id }, orderBy: { parte: 'asc' } });
+    return { ck, lista };
+  }
+  const statusOp = async (id: string) => (await prisma.checklist.findUniqueOrThrow({ where: { id } })).status;
+
+  it('arquivo E estrutura com problema → duas pendências; cada uma anda sozinha; a OP só aprova quando as duas acabam', async () => {
+    const { ck, lista } = await opArquivoEEstrutura();
+    expect(lista.map((p) => [p.parte, p.setorAtualId, !!p.avisarClienteDesde, p.motivo])).toEqual([
+      ['ARQUIVO', c.pcp.id, true, 'Problemas no arquivo: imagem em 150 ppi'],
+      ['ESTRUTURA', c.pcp.id, false, 'Problema em: Nº de páginas confere com o orçado'],
+    ]);
+    const [arq, est] = lista;
+    // "liberar" o arquivo não esbarra no nº de páginas (é da estrutura)
+    await pendencias.executar(arq.id, c.acoes.liberar.id, {}, pcp);
+    expect((await prisma.pendencia.findUniqueOrThrow({ where: { id: arq.id } })).status).toBe('RESOLVIDA');
+    expect(await statusOp(ck.id)).toBe('COM_PENDENCIA');
+    await expect(pendencias.executar(est.id, c.acoes.liberar.id, {}, pcp)).rejects.toThrow(/sem decisão/);
+    await pendencias.executar(est.id, c.acoes.aceitar.id, {}, pcp);
+    expect(await statusOp(ck.id)).toBe('APROVADO');
+  });
+
+  it('separar pendência antiga (arquivo + estrutura juntos): só para destinos dos fluxos; arquivo leva o aviso; rodada nova resolve a parte corrigida', async () => {
+    const { ck, lista } = await opArquivoEEstrutura();
+    // como era antes: uma pendência só, com os dois motivos
+    await prisma.pendencia.delete({ where: { id: lista[0].id } });
+    const juntas = await prisma.pendencia.update({
+      where: { id: lista[1].id },
+      data: { parte: 'GERAL', motivo: 'Problemas no arquivo: imagem em 150 ppi — Problema em: Nº de páginas confere com o orçado', avisarClienteDesde: new Date() },
+    });
+    expect((await pendencias.listar({ ativas: true })).find((p) => p.id === juntas.id)?.podeSeparar).toBe(true);
+
+    const destinos = await pendencias.destinosSeparar(juntas.id, pcp);
+    expect(destinos.setores.map((s) => s.id).sort()).toEqual([c.pcp.id, c.pre.id, c.com.id].sort());
+    await expect(pendencias.separar(juntas.id, { setorArquivoId: c.rec.id, setorEstruturaId: c.com.id }, com)).rejects.toThrow();
+    await expect(pendencias.separar(juntas.id, { setorArquivoId: c.rec.id, setorEstruturaId: c.com.id }, pcp)).rejects.toThrow(/fluxos/);
+
+    await prisma.acaoFluxo.create({ data: { nome: 'Encaminhar à Recepção', setorOrigemId: c.pcp.id, statusOrigem: ['ABERTA'], setorDestinoId: c.rec.id, efeito: 'ENCAMINHAR' } });
+    const { arquivoId } = await pendencias.separar(juntas.id, { setorArquivoId: c.rec.id, setorEstruturaId: c.com.id, comentario: 'páginas com o Comercial' }, pcp);
+    const est = await prisma.pendencia.findUniqueOrThrow({ where: { id: juntas.id }, include: { tramitacoes: true } });
+    expect(est).toMatchObject({ parte: 'ESTRUTURA', setorAtualId: c.com.id, status: 'ABERTA', avisarClienteDesde: null, motivo: 'Problema em: Nº de páginas confere com o orçado' });
+    expect(est.tramitacoes.some((t) => t.descricao.startsWith('Separada'))).toBe(true);
+    const arq = await prisma.pendencia.findUniqueOrThrow({ where: { id: arquivoId } });
+    expect(arq).toMatchObject({ parte: 'ARQUIVO', setorAtualId: c.rec.id, status: 'ABERTA', motivo: 'Problemas no arquivo: imagem em 150 ppi' });
+    expect(arq.avisarClienteDesde).toEqual(juntas.avisarClienteDesde);
+    await expect(pendencias.separar(juntas.id, { setorArquivoId: c.rec.id, setorEstruturaId: c.com.id }, com)).rejects.toThrow(/já foi separada/);
+
+    // arquivo novo: recepção devolve ao PCP, que pede a revisão; a pré corrige o arquivo (páginas continuam)
+    await pendencias.mover(arquivoId, { setorId: c.pcp.id }, recepcao);
+    await pendencias.executar(arquivoId, c.acoes.revisao.id, { comentario: 'arquivo novo' }, pcp);
+    await checklists.assumir(ck.id, pre);
+    await checklists.salvarFicha(ck.id, { problemasArquivo: '' }, pre);
+    await checklists.concluir(ck.id, { respostas: respostas('PROBLEMA') }, pre);
+    expect(await prisma.pendencia.findUniqueOrThrow({ where: { id: arquivoId } })).toMatchObject({ status: 'RESOLVIDA' });
+    // a estrutura não mudou: segue com o Comercial
+    expect(await prisma.pendencia.findUniqueOrThrow({ where: { id: juntas.id } })).toMatchObject({ status: 'ABERTA', setorAtualId: c.com.id, parte: 'ESTRUTURA' });
+    expect(await statusOp(ck.id)).toBe('COM_PENDENCIA');
+  });
+
+  it('imagem baixa + páginas divergindo do orçado (sem item marcado) → separa: arquivo e estrutura', async () => {
+    const ck = await abrirOp();
+    await checklists.assumir(ck.id, pre);
+    await checklists.salvarFicha(ck.id, { problemasArquivo: 'imagem baixa' }, pre);
+    await checklists.concluir(ck.id, { respostas: respostas('OK'), divergenciasOrcado: ['Total de páginas: orçado 40 × ficha 44', ' ', 'Total de páginas: orçado 40 × ficha 44'] }, pre);
+    const lista = await prisma.pendencia.findMany({ where: { checklistId: ck.id }, orderBy: { parte: 'asc' } });
+    expect(lista.map((p) => [p.parte, p.motivo, !!p.avisarClienteDesde])).toEqual([
+      ['ARQUIVO', 'Problemas no arquivo: imagem baixa', true],
+      ['ESTRUTURA', 'Diverge do orçado: Total de páginas: orçado 40 × ficha 44', false],
+    ]);
+    // divergência não trava o "liberar" (é conferência com o ERP, não item marcado)
+    await pendencias.executar(lista[1].id, c.acoes.liberar.id, {}, pcp);
+    expect(await statusOp(ck.id)).toBe('COM_PENDENCIA');
+  });
+
+  it('na conclusão, quem preenche escolhe o setor de cada parte (só destinos dos fluxos; fora deles fica na conferência)', async () => {
+    await prisma.acaoFluxo.create({ data: { nome: 'Encaminhar à Recepção', setorOrigemId: c.pcp.id, statusOrigem: ['ABERTA'], setorDestinoId: c.rec.id, efeito: 'ENCAMINHAR' } });
+    expect((await pendencias.destinosDoSetor(c.pcp.id)).map((s) => s.id).sort()).toEqual([c.pcp.id, c.pre.id, c.com.id, c.rec.id].sort());
+    const ck = await abrirOp();
+    await checklists.assumir(ck.id, pre);
+    await checklists.salvarFicha(ck.id, { problemasArquivo: 'imagem baixa' }, pre);
+    await checklists.concluir(ck.id, { respostas: respostas('OK'), divergenciasOrcado: ['Total de páginas: orçado 52 × ficha 44'], destinoArquivoId: c.rec.id, destinoEstruturaId: c.com.id }, pre);
+    const lista = await prisma.pendencia.findMany({ where: { checklistId: ck.id }, orderBy: { parte: 'asc' }, include: { tramitacoes: true } });
+    expect(lista.map((p) => [p.parte, p.setorAtualId])).toEqual([
+      ['ARQUIVO', c.rec.id],
+      ['ESTRUTURA', c.com.id],
+    ]);
+    expect(lista[0].tramitacoes[0].descricao).toBe(`Checklist concluído — arquivo enviado para ${c.rec.name}`);
+
+    // destino fora dos fluxos da conferência: fica na conferência
+    const ck2 = await abrirOp('R25002');
+    await checklists.assumir(ck2.id, pre);
+    await checklists.salvarFicha(ck2.id, { problemasArquivo: 'imagem baixa' }, pre);
+    const fora = await prisma.sector.create({ data: { name: 'Expedição' } });
+    await checklists.concluir(ck2.id, { respostas: respostas('PROBLEMA'), destinoArquivoId: fora.id }, pre);
+    expect((await prisma.pendencia.findMany({ where: { checklistId: ck2.id } })).map((p) => p.setorAtualId)).toEqual([c.pcp.id, c.pcp.id]);
+  });
+
+  it('modelo com setor padrão de cada parte: sem escolha na conclusão, arquivo → Recepção e estrutura → Comercial', async () => {
+    await prisma.modelo.update({ where: { id: c.modelo.id }, data: { setorArquivoId: c.rec.id, setorEstruturaId: c.com.id } });
+    const { lista } = await opArquivoEEstrutura();
+    expect(lista.map((p) => [p.parte, p.setorAtualId])).toEqual([
+      ['ARQUIVO', c.rec.id],
+      ['ESTRUTURA', c.com.id],
+    ]);
+  });
+
+  it('retorno do cliente na Recepção: "aprovou como está" encerra o arquivo (e aprova a OP); "vai enviar arquivo" → chegou → pré refaz', async () => {
+    await prisma.modelo.update({ where: { id: c.modelo.id }, data: { setorArquivoId: c.rec.id, setorEstruturaId: c.pcp.id } });
+    const acao = (data: Parameters<typeof prisma.acaoFluxo.create>[0]['data']) => prisma.acaoFluxo.create({ data });
+    const aprovou = await acao({ nome: 'Cliente aprovou como está', setorOrigemId: c.rec.id, statusOrigem: ['ABERTA', 'AGUARDANDO_ARQUIVO'], efeito: 'RESOLVER', exigeComentario: true });
+    const vaiEnviar = await acao({ nome: 'Cliente vai enviar arquivo novo', setorOrigemId: c.rec.id, statusOrigem: ['ABERTA'], setorDestinoId: c.rec.id, efeito: 'AGUARDAR_ARQUIVO' });
+    const refazer = await acao({ nome: 'Arquivo novo chegou — refazer checklist', setorOrigemId: c.pre.id, statusOrigem: ['ABERTA'], setorDestinoId: c.pre.id, efeito: 'REABRIR_CHECKLIST' });
+
+    // 1) estrutura resolvida pelo PCP; cliente aceita o arquivo como está → OP aprovada
+    const { ck, lista } = await opArquivoEEstrutura();
+    const [arq, est] = lista;
+    await pendencias.executar(est.id, c.acoes.aceitar.id, {}, pcp);
+    expect(await statusOp(ck.id)).toBe('COM_PENDENCIA');
+    await expect(pendencias.executar(arq.id, aprovou.id, {}, recepcao)).rejects.toThrow(/comentário/);
+    await pendencias.executar(arq.id, aprovou.id, { comentario: 'cliente segue assim (e-mail)' }, recepcao);
+    expect(await statusOp(ck.id)).toBe('APROVADO');
+
+    // 2) cliente manda arquivo novo: aguarda na Recepção → card arrastado para a pré → pré refaz → sem problema
+    const ck2 = await abrirOp('R25002');
+    await checklists.assumir(ck2.id, pre);
+    await checklists.salvarFicha(ck2.id, { problemasArquivo: 'imagem baixa' }, pre);
+    await checklists.concluir(ck2.id, { respostas: respostas('OK') }, pre);
+    const unica = await pendenciaDe(ck2.id); // só arquivo: pendência única, na conferência
+    await pendencias.mover(unica.id, { setorId: c.rec.id }, pcp);
+    await pendencias.executar(unica.id, vaiEnviar.id, {}, recepcao);
+    expect(await pendenciaDe(ck2.id)).toMatchObject({ status: 'AGUARDANDO_ARQUIVO', setorAtualId: c.rec.id });
+    await pendencias.mover(unica.id, { setorId: c.pre.id, comentario: 'Arquivo novo do cliente — REV1 registrada' }, recepcao);
+    await pendencias.executar(unica.id, refazer.id, {}, pre);
+    await checklists.assumir(ck2.id, pre);
+    await checklists.salvarFicha(ck2.id, { problemasArquivo: '' }, pre);
+    await checklists.concluir(ck2.id, { respostas: respostas('OK') }, pre);
+    expect(await pendenciaDe(ck2.id)).toMatchObject({ status: 'ABERTA', setorAtualId: c.pcp.id, motivo: 'Checklist concluído — conferir com o orçamento no ERP' });
+  });
+
+  it('correção inclui problema de arquivo depois: motivo acompanha; separar com a estrutura descrita na hora (páginas só no comentário)', async () => {
+    const ck = await opConferida('OK');
+    let pend = await pendenciaDe(ck.id);
+    expect(pend.motivo).toBe('Checklist concluído — conferir com o orçamento no ERP');
+    expect((await pendencias.listar({ ativas: true }))[0].podeSeparar).toBe(false);
+
+    await checklists.corrigir(ck.id, { ficha: { problemasArquivo: 'imagem baixa' }, respostas: respostas('OK'), motivo: 'esqueci o arquivo' }, pre);
+    pend = await pendenciaDe(ck.id);
+    expect(pend.motivo).toBe('Problemas no arquivo: imagem baixa');
+    expect(pend.avisarClienteDesde).not.toBeNull();
+    expect((await pendencias.listar({ ativas: true }))[0].podeSeparar).toBe(true);
+
+    const sugestao = await pendencias.destinosSeparar(pend.id, pcp);
+    expect(sugestao).toMatchObject({ motivoArquivo: 'Problemas no arquivo: imagem baixa', motivoEstrutura: '' });
+    await expect(pendencias.separar(pend.id, { setorArquivoId: c.com.id, setorEstruturaId: c.com.id }, pcp)).rejects.toThrow(/estrutura/);
+    const { arquivoId } = await pendencias.separar(
+      pend.id,
+      { setorArquivoId: c.pre.id, setorEstruturaId: c.com.id, motivoEstrutura: 'Nº de páginas: orçado 44 × arquivo 43' },
+      pcp,
+    );
+    expect(await prisma.pendencia.findUniqueOrThrow({ where: { id: pend.id } })).toMatchObject({ parte: 'ESTRUTURA', setorAtualId: c.com.id, motivo: 'Nº de páginas: orçado 44 × arquivo 43' });
+    expect(await prisma.pendencia.findUniqueOrThrow({ where: { id: arquivoId } })).toMatchObject({ parte: 'ARQUIVO', setorAtualId: c.pre.id, motivo: 'Problemas no arquivo: imagem baixa' });
+  });
+
+  it('cancelar a OP numa parte cancela também a outra', async () => {
+    const { ck, lista } = await opArquivoEEstrutura();
+    const cancelar = await prisma.acaoFluxo.create({ data: { nome: 'Cancelar OP', setorOrigemId: c.pcp.id, statusOrigem: ['ABERTA'], efeito: 'CANCELAR' } });
+    await pendencias.executar(lista[1].id, cancelar.id, {}, pcp);
+    expect((await prisma.pendencia.findMany({ where: { checklistId: ck.id } })).map((p) => p.status)).toEqual(['CANCELADA', 'CANCELADA']);
+    expect(await statusOp(ck.id)).toBe('CANCELADO');
+  });
+
   it('acesso: só VISUALIZAR não age; EXECUTAR em outro setor age; gestor age em tudo', async () => {
     const ck = await opConferida('PROBLEMA');
     const pend = await pendenciaDe(ck.id);
@@ -214,6 +390,61 @@ describe('Recepção → fila → preenchimento → pendência entre setores (in
     expect(ultima).toMatchObject({ descricao: `Repassada para ${c.com.name}`, setorDeId: c.pcp.id, setorParaId: c.com.id, comentario: 'ver preço' });
     // tela desatualizada
     await expect(pendencias.mover(pend.id, { setorId: c.pcp.id, versao: pend.atualizadaEm.toISOString() }, com)).rejects.toThrow(ConflictException);
+  });
+
+  it('aviso ao cliente: problema nasce "avisar"; marcar avisado (e aguardar arquivo), desfazer e repasse marcado', async () => {
+    // conferência simples (sem problema) não pede aviso
+    const ok = await abrirOp('R25002');
+    await checklists.assumir(ok.id, pre);
+    await checklists.concluir(ok.id, { respostas: respostas('OK') }, pre);
+    expect((await pendenciaDe(ok.id)).avisarClienteDesde).toBeNull();
+
+    const ck = await opConferida('PROBLEMA');
+    const pend = await pendenciaDe(ck.id);
+    expect(pend.avisarClienteDesde).toBeInstanceOf(Date);
+    expect(pend.clienteAvisadoEm).toBeNull();
+
+    // só em setor que fala com o cliente (Configurações › Setores) — PCP não fala
+    await expect(pendencias.clienteAvisado(pend.id, { canal: 'TELEFONE' }, pcp)).rejects.toThrow(/não fala com o cliente/);
+    await prisma.sector.updateMany({ where: { id: { in: [c.pcp.id, c.com.id] } }, data: { avisaCliente: true } });
+
+    // só quem executa no setor em que está
+    await expect(pendencias.clienteAvisado(pend.id, { canal: 'TELEFONE' }, com)).rejects.toThrow(ForbiddenException);
+    await pendencias.clienteAvisado(pend.id, { canal: 'TELEFONE', observacao: 'falei com o João', aguardarArquivo: true, versao: pend.atualizadaEm.toISOString() }, pcp);
+    let atual = await pendenciaDe(ck.id);
+    expect(atual).toMatchObject({ status: 'AGUARDANDO_ARQUIVO', clienteAvisadoPor: pcp.name, clienteAvisadoCanal: 'TELEFONE', clienteAvisadoObs: 'falei com o João' });
+    const tram = await prisma.tramitacao.findFirst({ where: { pendenciaId: pend.id }, orderBy: { criadaEm: 'desc' } });
+    expect(tram).toMatchObject({ descricao: 'Cliente avisado por telefone — aguardando arquivo do cliente', comentario: 'falei com o João', statusDe: 'ABERTA', statusPara: 'AGUARDANDO_ARQUIVO' });
+    await expect(pendencias.clienteAvisado(pend.id, { canal: 'EMAIL' }, pcp)).rejects.toThrow(/já foi avisado/);
+
+    // desfazer: volta o status que o aviso mudou e a barra laranja
+    await pendencias.desfazerAviso(pend.id, pcp);
+    atual = await pendenciaDe(ck.id);
+    expect(atual).toMatchObject({ status: 'ABERTA', clienteAvisadoEm: null, clienteAvisadoPor: null });
+    expect(atual.avisarClienteDesde).toEqual(pend.avisarClienteDesde);
+
+    // avisado e repassado marcando "avisar o cliente" = problema novo: volta a pedir aviso
+    await pendencias.clienteAvisado(pend.id, { canal: 'EMAIL' }, pcp);
+    await pendencias.mover(pend.id, { setorId: c.com.id, avisarCliente: true }, pcp);
+    atual = await pendenciaDe(ck.id);
+    expect(atual.clienteAvisadoEm).toBeNull();
+    expect(atual.avisarClienteDesde!.getTime()).toBeGreaterThan(pend.avisarClienteDesde!.getTime());
+    // repasse sem marcar não mexe no aviso
+    await pendencias.clienteAvisado(pend.id, { canal: 'WHATSAPP' }, com);
+    await pendencias.mover(pend.id, { setorId: c.pcp.id }, com);
+    expect((await pendenciaDe(ck.id)).clienteAvisadoCanal).toBe('WHATSAPP');
+
+    // P26767: avisado e "aguardando arquivo"; o arquivo chega e o card vai para a pré →
+    // o aviso daquele problema acabou (não fica verde na pré); a pré marcando de novo = laranja
+    await pendencias.desfazerAviso(pend.id, pcp);
+    await pendencias.clienteAvisado(pend.id, { canal: 'EMAIL', aguardarArquivo: true }, pcp);
+    await pendencias.mover(pend.id, { setorId: c.pre.id, comentario: 'Arquivo novo do cliente — REV1 registrada' }, pcp);
+    atual = await pendenciaDe(ck.id);
+    expect(atual).toMatchObject({ status: 'ABERTA', avisarClienteDesde: null, clienteAvisadoEm: null, clienteAvisadoCanal: null });
+    await pendencias.mover(pend.id, { setorId: c.pcp.id, avisarCliente: true }, pre);
+    atual = await pendenciaDe(ck.id);
+    expect(atual.avisarClienteDesde).toBeInstanceOf(Date);
+    expect(atual.clienteAvisadoEm).toBeNull();
   });
 
   it('avisar cliente: WhatsApp registra o aviso; e-mail exige contato com e-mail', async () => {

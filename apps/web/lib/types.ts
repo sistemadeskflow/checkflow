@@ -1,3 +1,5 @@
+import type { ResumoAprovacao } from './aprovacao';
+
 export type Role = 'ADMIN' | 'GESTOR' | 'USUARIO';
 export type NivelAcessoSetor = 'VISUALIZAR' | 'EXECUTAR';
 export type TipoItem = 'BOOLEAN' | 'TEXT' | 'STATUS';
@@ -38,6 +40,12 @@ export interface SetorRef {
 export interface Sector extends SetorRef {
   description: string | null;
   order: number;
+  /** quem executa no setor pode registrar a aprovação do cliente */
+  registraAprovacao: boolean;
+  /** setor que fala com o cliente: mostra "Marcar como avisado" no quadro */
+  avisaCliente: boolean;
+  /** quem executa no setor marca os serviços da OP como realizados */
+  marcaServicos: boolean;
   _count?: { users: number };
 }
 
@@ -131,13 +139,30 @@ export interface Modelo {
   ativo: boolean;
   setorPreenchimentoId: string;
   setorPendenciaId: string;
+  setorArquivoId?: string | null;
+  setorEstruturaId?: string | null;
   setorPreenchimento: SetorRef;
   setorPendencia: SetorRef;
   versaoAtual: { id: string; numero: number; itens: ModeloItem[] };
   totalOps: number;
 }
 
-export interface ChecklistResumo {
+/** Serviço do "O que realizar" marcado como feito (quando e quem). */
+export interface ServicoFeito {
+  servicoId: string;
+  feitoEm: string;
+  feitoPorNome: string;
+}
+
+export interface ServicoRealizado extends ServicoFeito {
+  id: string;
+  servicoNome: string;
+  feitoPorId: string | null;
+  observacao: string | null;
+}
+
+export interface ChecklistResumo extends ResumoAprovacao {
+  servicosRealizados?: ServicoFeito[];
   id: string;
   numero: number;
   referencia: string;
@@ -197,16 +222,35 @@ export interface Tramitacao {
   criadaEm: string;
 }
 
+/** Recado de outro setor para o card — não move a pendência; destaca o card até o "ciente". */
+export interface RecadoResumo {
+  id: string;
+  texto: string;
+  autorNome: string;
+  criadoEm: string;
+  setorDe: SetorRef | null;
+}
+
+export interface Recado extends RecadoResumo {
+  setorPara: SetorRef;
+  cienteEm: string | null;
+  cienteNome: string | null;
+  resposta: string | null;
+}
+
 export interface PendenciaDetalhe {
   id: string;
   status: StatusPendencia;
   motivo: string;
+  parte: PartePendencia;
   abertaEm: string;
   atualizadaEm: string;
   encerradaEm: string | null;
+  clienteAvisadoEm?: string | null;
   setorAtualId: string;
   setorAtual: SetorRef;
   tramitacoes: Tramitacao[];
+  recados: Recado[];
 }
 
 export interface ChecklistDetalhe {
@@ -227,13 +271,24 @@ export interface ChecklistDetalhe {
   criadoPor: { id: string; name: string };
   versao: {
     numero: number;
-    modelo: { id: string; nome: string; setorPreenchimento: SetorRef; setorPendencia: SetorRef };
+    modelo: {
+      id: string;
+      nome: string;
+      setorPreenchimento: SetorRef;
+      setorPendencia: SetorRef;
+      /** pendência separada: setor padrão de cada parte (null = quem conclui escolhe) */
+      setorArquivo?: SetorRef | null;
+      setorEstrutura?: SetorRef | null;
+    };
     itens: ModeloItem[];
   };
   rodadas: Rodada[];
   pendencias: PendenciaDetalhe[];
   ficha: FichaTecnica | null;
   podePreencher: boolean;
+  /** setor do usuário marca serviços realizados (Configurações › Setores), ou gestão */
+  podeMarcarServicos?: boolean;
+  servicosRealizados: ServicoRealizado[];
   /** pode corrigir a última rodada concluída (preenchida errado) */
   podeCorrigir: boolean;
   /** correções feitas depois de concluída — mais recente primeiro */
@@ -250,6 +305,10 @@ export interface CorrecaoChecklist {
   mudancas: { campo: string; de: string; para: string }[];
 }
 
+export type CanalAviso = 'EMAIL' | 'TELEFONE' | 'WHATSAPP' | 'PESSOALMENTE' | 'OUTRO';
+
+export type PartePendencia = 'GERAL' | 'ARQUIVO' | 'ESTRUTURA';
+
 export interface PendenciaResumo {
   id: string;
   status: StatusPendencia;
@@ -257,14 +316,28 @@ export interface PendenciaResumo {
   abertaEm: string;
   atualizadaEm: string;
   setorAtual: SetorRef;
+  /** GERAL = um motivo só; ARQUIVO (com o cliente) / ESTRUTURA (PCP/Comercial) = separada */
+  parte: PartePendencia;
+  /** arquivo e estrutura ainda juntos — dá para separar em duas */
+  podeSeparar?: boolean;
+  /** recados de outros setores ainda sem "ciente" */
+  recados?: RecadoResumo[];
+  /** aviso ao cliente: desde quando há problema a avisar (null = conferência interna) */
+  avisarClienteDesde: string | null;
+  clienteAvisadoEm: string | null;
+  clienteAvisadoPor: string | null;
+  clienteAvisadoCanal: CanalAviso | null;
+  clienteAvisadoObs: string | null;
   checklistId: string;
-  checklist: {
+  checklist: ResumoAprovacao & {
     id: string;
     numero: number;
     referencia: string;
+    enderecoRede: string;
     client: { id: string; name: string };
     status: StatusChecklist;
-    versao: { modelo: { id: string; nome: string } };
+    /** setorPreenchimentoId: quem faz o checklist (pré-impressão) — onde o arquivo novo vai */
+    versao: { modelo: { id: string; nome: string; setorPreenchimentoId: string } };
   };
   tramitacoes: Tramitacao[];
 }

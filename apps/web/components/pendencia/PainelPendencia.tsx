@@ -5,8 +5,19 @@ import { toast } from 'sonner';
 import { ApiError } from '@/lib/api';
 import { useAcoesPendencia, useExecutarAcao } from '@/lib/hooks';
 import { COR_ACAO, STATUS_PENDENCIA, dataHora, tempoDesde } from '@/lib/rotulos';
+
+/** Faixa da parte quando a pendência foi separada (arquivo × estrutura). */
+const PARTE: Partial<Record<PendenciaDetalhe['parte'], { titulo: string; icone: string; cor: string; dica: string }>> = {
+  ARQUIVO: { titulo: 'Pendência do arquivo', icone: 'ri-file-warning-line', cor: 'var(--c-warn)', dica: 'resolve com o cliente' },
+  ESTRUTURA: { titulo: 'Pendência da estrutura', icone: 'ri-ruler-2-line', cor: 'var(--accent)', dica: 'páginas, formato… × orçado — PCP/Comercial' },
+};
+
+/** motivo da conferência sem problema (igual ao da API): nada a separar */
+const MOTIVO_SEM_PROBLEMA = 'Checklist concluído — conferir com o orçamento no ERP';
 import type { AcaoFluxo, ChecklistDetalhe, PendenciaDetalhe } from '@/lib/types';
 import NotifyClientButtons from '@/components/NotifyClientButtons';
+import SepararPendencia from './SepararPendencia';
+import RecadosCard from './RecadosCard';
 import Modal from '@/components/ui/Modal';
 import { BotaoPrimario, BotaoSecundario, Campo, Selo, cartaoStyle, inputClasse, inputStyle } from '@/components/ui/form';
 
@@ -25,9 +36,25 @@ export default function PainelPendencia({ pendencia, checklist }: { pendencia: P
   const ativa = !['RESOLVIDA', 'CANCELADA'].includes(pendencia.status);
   const { data: acoes } = useAcoesPendencia(ativa ? pendencia.id : undefined, pendencia.atualizadaEm);
   const [escolhida, setEscolhida] = useState<AcaoFluxo | null>(null);
+  const [separando, setSeparando] = useState(false);
+  // mesma regra do quadro: pendência única com problema, para quem decide no setor
+  const podeSeparar =
+    ativa && pendencia.parte === 'GERAL' && pendencia.status !== 'EM_REVISAO' && !!acoes?.length && pendencia.motivo !== MOTIVO_SEM_PROBLEMA;
 
   return (
-    <div className="rounded-lg" style={cartaoStyle} data-testid="painel-pendencia">
+    <div className="rounded-lg overflow-hidden" style={cartaoStyle} data-testid="painel-pendencia" data-parte={pendencia.parte}>
+      {PARTE[pendencia.parte] && (
+        // separada: deixa claro de qual parte são as decisões abaixo
+        <div
+          className="px-3 py-2 text-[12px] font-bold uppercase tracking-wider flex items-center gap-1.5"
+          style={{ background: `color-mix(in srgb, ${PARTE[pendencia.parte]!.cor} 15%, transparent)`, color: PARTE[pendencia.parte]!.cor }}
+        >
+          <i className={PARTE[pendencia.parte]!.icone} /> {PARTE[pendencia.parte]!.titulo}
+          <span className="font-normal normal-case tracking-normal" style={{ color: 'var(--text-2)' }}>
+            · {PARTE[pendencia.parte]!.dica}
+          </span>
+        </div>
+      )}
       <div className="p-3 space-y-2" style={{ borderBottom: '1px solid var(--border)' }}>
         <div className="flex items-center justify-between gap-2">
           <span className="text-[13px] font-semibold" style={{ color: 'var(--text-1)' }}>
@@ -42,7 +69,9 @@ export default function PainelPendencia({ pendencia, checklist }: { pendencia: P
         )}
         <p className="text-[12px] p-2 rounded-md" style={{ background: 'var(--c-warn-dim)', color: 'var(--text-1)' }}>
           <i className="ri-error-warning-line" style={{ color: 'var(--c-warn)' }} /> {pendencia.motivo}
-        </p>        {ativa && (
+        </p>
+        <RecadosCard pendencia={pendencia} checklistId={checklistId} />
+        {ativa && (
           <NotifyClientButtons
             checklistId={checklistId}
             op={checklist.referencia}
@@ -75,6 +104,20 @@ export default function PainelPendencia({ pendencia, checklist }: { pendencia: P
                   </button>
                 );
               })}
+              {podeSeparar && (
+                <button
+                  type="button"
+                  onClick={() => setSeparando(true)}
+                  className="w-full flex items-center justify-between px-3 py-2 rounded-md text-[12px] font-medium text-left"
+                  style={{ background: 'transparent', color: 'var(--text-2)', border: '1px dashed var(--border)' }}
+                  title="Separar em duas pendências: arquivo (cliente) e estrutura (PCP/Comercial), cada uma para um setor"
+                >
+                  <span>
+                    <i className="ri-git-branch-line" /> Separar arquivo e estrutura
+                  </span>
+                  <span className="text-[11px] opacity-80">2 pendências</span>
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -91,6 +134,10 @@ export default function PainelPendencia({ pendencia, checklist }: { pendencia: P
       </div>
 
       <LinhaDoTempo pendencia={pendencia} />
+
+      {separando && (
+        <SepararPendencia pendencia={pendencia} checklistId={checklistId} referencia={checklist.referencia} onClose={() => setSeparando(false)} />
+      )}
 
       {escolhida && (
         <ModalAcao acao={escolhida} pendencia={pendencia} checklistId={checklistId} onClose={() => setEscolhida(null)} />

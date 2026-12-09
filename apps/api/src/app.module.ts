@@ -19,6 +19,8 @@ import { MessageTemplatesModule } from './modules/message-templates/message-temp
 import { SettingsModule } from './modules/settings/settings.module';
 import { MasterDataModule } from './modules/master-data/master-data.module';
 import { AlteracoesModule } from './modules/alteracoes/alteracoes.module';
+import { AprovacoesModule } from './modules/aprovacoes/aprovacoes.module';
+import { LinhaTempoModule } from './modules/linha-tempo/linha-tempo.module';
 
 @Module({
   controllers: [AppController],
@@ -42,6 +44,8 @@ import { AlteracoesModule } from './modules/alteracoes/alteracoes.module';
     SettingsModule,
     MasterDataModule,
     AlteracoesModule,
+    AprovacoesModule,
+    LinhaTempoModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })

@@ -6,6 +6,7 @@ import { ApiError } from "@/lib/api";
 import {
   useConcluirChecklist,
   useCorrigirChecklist,
+  useDestinosDoSetor,
   useSalvarFicha,
 } from "@/lib/hooks";
 import ChecklistFields, { isConferido } from "./ChecklistFields";
@@ -15,7 +16,7 @@ import FichaTecnicaForm, {
   type FichaEdicao,
 } from "./FichaTecnicaForm";
 import ImagensChecklist from "./ImagensChecklist";
-import OrcadoJdf from "./OrcadoJdf";
+import OrcadoJdf, { textoDivergencia, useComparacaoOrcado } from "./OrcadoJdf";
 import PreflightArquivo from "./PreflightArquivo";
 import ServicosOp from "./ServicosOp";
 import type { ChecklistDetalhe, Rodada } from "@/lib/types";
@@ -52,6 +53,28 @@ export default function ChecklistFillModal({
     Object.fromEntries(rodada.respostas.map((r) => [r.itemId, r.valor])),
   );
   const [motivo, setMotivo] = useState("");
+  // o que diverge do orçado (JDF) vai junto: vira problema de estrutura na pendência
+  const comparacao = useComparacaoOrcado(checklist.id, checklist.client.name, ficha);
+  const divergenciasOrcado = comparacao.orcado
+    ? comparacao.linhas.filter((l) => l.situacao === "DIVERGE").map(textoDivergencia)
+    : undefined;
+  // arquivo E estrutura com problema: vira duas pendências — quem conclui escolhe o setor de cada uma
+  const conferencia = checklist.versao.modelo.setorPendencia;
+  const vaiSeparar =
+    !corrigir &&
+    !!String(ficha.data.problemasArquivo ?? "").trim() &&
+    (!!divergenciasOrcado?.length || Object.values(values).some((v) => v === "PROBLEMA"));
+  const { data: destinos } = useDestinosDoSetor(vaiSeparar ? conferencia.id : undefined);
+  const [escolhaArquivo, setDestinoArquivoId] = useState("");
+  const [escolhaEstrutura, setDestinoEstruturaId] = useState("");
+  // padrão do modelo (Configurações › Checklists); sem padrão, a escolha é obrigatória
+  const modelo = checklist.versao.modelo;
+  const destinoArquivoId = escolhaArquivo || modelo.setorArquivo?.id || "";
+  const destinoEstruturaId = escolhaEstrutura || modelo.setorEstrutura?.id || "";
+  const opcoesDestino = [
+    ...(destinos ?? []),
+    ...[modelo.setorArquivo, modelo.setorEstrutura].filter((s): s is NonNullable<typeof s> => !!s),
+  ].filter((s, i, l) => l.findIndex((x) => x.id === s.id) === i);
   const salvarFicha = useSalvarFicha(checklist.id);
   const concluir = useConcluirChecklist();
   const correcao = useCorrigirChecklist();
@@ -91,6 +114,7 @@ export default function ChecklistFillModal({
           ficha: edicaoParaEnvio(ficha),
           respostas: respostas(),
           motivo,
+          divergenciasOrcado,
         },
         {
           onSuccess: () => {
@@ -108,14 +132,21 @@ export default function ChecklistFillModal({
       onError: erro("Erro ao salvar ficha técnica"),
       onSuccess: () =>
         concluir.mutate(
-          { id: checklist.id, respostas: respostas() },
+          {
+            id: checklist.id,
+            respostas: respostas(),
+            divergenciasOrcado,
+            ...(vaiSeparar ? { destinoArquivoId: destinoArquivoId || undefined, destinoEstruturaId: destinoEstruturaId || undefined } : {}),
+          },
           {
             onSuccess: (c) => {
-              const pendencia = c.pendencias.find(
+              const abertas = c.pendencias.filter(
                 (p) => !["RESOLVIDA", "CANCELADA"].includes(p.status),
               );
               toast.success(
-                `Checklist concluído — enviado para conferência do ${pendencia?.setorAtual.name ?? "PCP"}`,
+                abertas.length > 1
+                  ? `Checklist concluído — ${abertas.length} pendências (arquivo e estrutura) para ${abertas[0].setorAtual.name}`
+                  : `Checklist concluído — enviado para conferência do ${abertas[0]?.setorAtual.name ?? "PCP"}`,
               );
               onDone();
             },
@@ -201,7 +232,7 @@ export default function ChecklistFillModal({
               className="flex items-center gap-2 flex-wrap text-[11px] font-bold uppercase tracking-wider"
               style={{ color: "var(--text-3)" }}
             >
-              O que realizar <ServicosOp ids={checklist.servicosIds} />
+              O que realizar <ServicosOp ids={checklist.servicosIds} feitos={checklist.servicosRealizados} />
             </div>
           )}
           {corrigir && (
@@ -306,12 +337,57 @@ export default function ChecklistFillModal({
         </div>
 
         <div
-          className="flex justify-end gap-2 px-4 py-3 sticky bottom-0"
+          className="flex flex-wrap items-center justify-end gap-2 px-4 py-3 sticky bottom-0"
           style={{
             background: "var(--bg-1)",
             borderTop: "1px solid var(--border)",
           }}
         >
+          {vaiSeparar && (
+            <div className="w-full flex flex-wrap items-center gap-2 text-[12px]" data-testid="destinos-partes" style={{ color: "var(--text-2)" }}>
+              <span>
+                <i className="ri-git-branch-line" /> Vai separar em duas pendências:
+              </span>
+              <label className="flex items-center gap-1">
+                <b>Arquivo</b> →
+                <select
+                  required
+                  aria-label="Setor do arquivo"
+                  value={destinoArquivoId}
+                  onChange={(e) => setDestinoArquivoId(e.target.value)}
+                  className="px-2 py-1 rounded-md text-[12px]"
+                  style={{ background: "var(--bg-2)", border: "1px solid var(--border)", color: "var(--text-1)" }}
+                >
+                  <option value="">Escolha…</option>
+                  {opcoesDestino.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                      {s.id === conferencia.id ? " (conferência)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex items-center gap-1">
+                <b>Estrutura</b> →
+                <select
+                  required
+                  aria-label="Setor da estrutura"
+                  value={destinoEstruturaId}
+                  onChange={(e) => setDestinoEstruturaId(e.target.value)}
+                  className="px-2 py-1 rounded-md text-[12px]"
+                  style={{ background: "var(--bg-2)", border: "1px solid var(--border)", color: "var(--text-1)" }}
+                >
+                  <option value="">Escolha…</option>
+                  {opcoesDestino.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                      {s.id === conferencia.id ? " (conferência)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
           <button
             type="button"
             onClick={onCancel}
@@ -338,6 +414,17 @@ export default function ChecklistFillModal({
               <i className="ri-save-line mr-1" />
               Salvar Ficha Técnica
             </button>
+          )}
+          {!!divergenciasOrcado?.length && (
+            <span
+              className="text-[11px] mr-auto"
+              style={{ color: "var(--c-err)" }}
+              title={divergenciasOrcado.join(" · ")}
+              data-testid="aviso-divergencias"
+            >
+              <i className="ri-error-warning-line" /> {divergenciasOrcado.length} divergência
+              {divergenciasOrcado.length > 1 ? "s" : ""} do orçado vão como problema de estrutura
+            </span>
           )}
           <button
             type="submit"

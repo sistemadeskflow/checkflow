@@ -72,14 +72,16 @@ function ChecklistItemsEditor({ items, setItems }: { items: DraftItem[]; setItem
   );
 }
 
+type Setores = { preenche: string; pendencia: string; arquivo: string; estrutura: string };
+
 function SetoresSelect({
   preenche,
   pendencia,
+  arquivo,
+  estrutura,
   onChange,
-}: {
-  preenche: string;
-  pendencia: string;
-  onChange: (v: { preenche?: string; pendencia?: string }) => void;
+}: Setores & {
+  onChange: (v: Partial<Setores>) => void;
 }) {
   const { data: sectors } = useSectors();
   const opcoes = sectors?.map((s) => (
@@ -107,14 +109,51 @@ function SetoresSelect({
           {opcoes}
         </select>
       </div>
+      <div className="rounded-md p-2 space-y-2" style={{ border: '1px dashed var(--border)' }}>
+        <p className="text-[11px]" style={{ color: 'var(--text-3)' }}>
+          <i className="ri-git-branch-line" /> Problema de <b>arquivo</b> e de <b>estrutura</b> juntos viram duas pendências. Para onde cada uma vai
+          (vazio = quem conclui escolhe):
+        </p>
+        <label className="block">
+          <span className="block text-[12px] mb-1" style={{ color: 'var(--text-2)' }}>
+            Arquivo (fala com o cliente — ex.: Recepção)
+          </span>
+          <select aria-label="Setor da pendência de arquivo" value={arquivo} onChange={(e) => onChange({ arquivo: e.target.value })} className="w-full px-3 py-2 rounded-md text-[13px] outline-none" style={inputStyle}>
+            <option value="">Quem conclui escolhe</option>
+            {opcoes}
+          </select>
+        </label>
+        <label className="block">
+          <span className="block text-[12px] mb-1" style={{ color: 'var(--text-2)' }}>
+            Estrutura (páginas, formato… × orçado — ex.: Comercial ou PCP)
+          </span>
+          <select aria-label="Setor da pendência de estrutura" value={estrutura} onChange={(e) => onChange({ estrutura: e.target.value })} className="w-full px-3 py-2 rounded-md text-[13px] outline-none" style={inputStyle}>
+            <option value="">Quem conclui escolhe</option>
+            {opcoes}
+          </select>
+        </label>
+      </div>
     </>
   );
 }
 
+/** Setores do formulário → campos do modelo. */
+const setoresParaEnvio = (s: Setores) => ({
+  setorPreenchimentoId: s.preenche,
+  setorPendenciaId: s.pendencia,
+  setorArquivoId: s.arquivo || null,
+  setorEstruturaId: s.estrutura || null,
+});
+
 function EditChecklistForm({ template, onDone, onCancel }: { template: Modelo; onDone: () => void; onCancel: () => void }) {
   const salvar = useSalvarModelo();
   const [name, setName] = useState(template.nome);
-  const [setores, setSetores] = useState({ preenche: template.setorPreenchimentoId, pendencia: template.setorPendenciaId });
+  const [setores, setSetores] = useState<Setores>({
+    preenche: template.setorPreenchimentoId,
+    pendencia: template.setorPendenciaId,
+    arquivo: template.setorArquivoId ?? '',
+    estrutura: template.setorEstruturaId ?? '',
+  });
   const [items, setItems] = useState<DraftItem[]>(template.versaoAtual.itens.map((i) => ({ label: i.rotulo, type: i.tipo, section: i.secao ?? '' })));
 
   return (
@@ -122,7 +161,7 @@ function EditChecklistForm({ template, onDone, onCancel }: { template: Modelo; o
       onSubmit={(e) => {
         e.preventDefault();
         salvar.mutate(
-          { id: template.id, nome: name, setorPreenchimentoId: setores.preenche, setorPendenciaId: setores.pendencia, itens: paraEnvio(items) },
+          { id: template.id, nome: name, ...setoresParaEnvio(setores), itens: paraEnvio(items) },
           {
             onSuccess: (m) => {
               toast.success(m.versaoAtual.numero > template.versaoAtual.numero ? `Checklist atualizado — versão ${m.versaoAtual.numero} (os já preenchidos não mudam)` : 'Checklist atualizado');
@@ -135,7 +174,7 @@ function EditChecklistForm({ template, onDone, onCancel }: { template: Modelo; o
       className="space-y-3"
     >
       <input required value={name} onChange={(e) => setName(e.target.value)} className="w-full px-3 py-2 rounded-md text-[13px] outline-none" style={inputStyle} />
-      <SetoresSelect preenche={setores.preenche} pendencia={setores.pendencia} onChange={(v) => setSetores({ ...setores, ...v })} />
+      <SetoresSelect {...setores} onChange={(v) => setSetores({ ...setores, ...v })} />
       <ChecklistItemsEditor items={items} setItems={setItems} />
       <div className="flex gap-1.5">
         <button type="submit" disabled={salvar.isPending} className="px-3 py-1.5 rounded-md text-[12px] font-medium" style={{ background: 'var(--accent)', color: '#00131c' }}>
@@ -156,14 +195,14 @@ export default function ChecklistsConfigPage() {
   const salvar = useSalvarModelo();
   const remover = useRemoverModelo();
   const [name, setName] = useState('');
-  const [setores, setSetores] = useState({ preenche: '', pendencia: '' });
+  const [setores, setSetores] = useState<Setores>({ preenche: '', pendencia: '', arquivo: '', estrutura: '' });
   const [items, setItems] = useState<DraftItem[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
 
   function criar(e: React.FormEvent) {
     e.preventDefault();
     salvar.mutate(
-      { nome: name, setorPreenchimentoId: setores.preenche, setorPendenciaId: setores.pendencia, itens: paraEnvio(items) },
+      { nome: name, ...setoresParaEnvio(setores), itens: paraEnvio(items) },
       {
         onSuccess: () => {
           toast.success('Checklist criado');
@@ -211,7 +250,7 @@ export default function ChecklistsConfigPage() {
             </label>
             <input required value={name} onChange={(e) => setName(e.target.value)} className="w-full px-3 py-2 rounded-md text-[13px] outline-none" style={inputStyle} />
           </div>
-          <SetoresSelect preenche={setores.preenche} pendencia={setores.pendencia} onChange={(v) => setSetores({ ...setores, ...v })} />
+          <SetoresSelect {...setores} onChange={(v) => setSetores({ ...setores, ...v })} />
           <ChecklistItemsEditor items={items} setItems={setItems} />
           <button type="submit" disabled={salvar.isPending} className="w-full py-2 rounded-md text-[13px] font-medium" style={{ background: 'var(--accent)', color: '#00131c' }}>
             Criar checklist

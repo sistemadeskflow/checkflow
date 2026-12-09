@@ -49,6 +49,16 @@ export class CreateModeloDto {
   @IsUUID()
   setorPendenciaId: string;
 
+  @ApiPropertyOptional({ nullable: true, description: 'Pendência separada: setor da parte do arquivo (ex.: Recepção). Vazio = quem conclui escolhe' })
+  @IsOptional()
+  @IsUUID()
+  setorArquivoId?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, description: 'Pendência separada: setor da parte da estrutura (ex.: Comercial ou PCP). Vazio = quem conclui escolhe' })
+  @IsOptional()
+  @IsUUID()
+  setorEstruturaId?: string | null;
+
   @ApiProperty({ type: [ModeloItemDto], description: 'Itens de conferência (OK/Problema/N-A etc.) — pode ser vazio: o checklist fica só com a ficha técnica' })
   @IsArray()
   @ValidateNested({ each: true })

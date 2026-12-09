@@ -417,6 +417,41 @@ Problema: depois do checklist o cliente manda alterações em vários dias (1 p�
   - por elemento: páginas somadas, formato (folha bem mais larga que o miolo vai para o formato aberto) e cores;
   - acabamentos e Pantone.
 - Cor especial que não existe no Banco Mestre é cadastrada. Tudo continua editável e há **Desfazer**. O Orçado × Ficha compara na hora.
+- **Arquivo ainda não medido pelo PitStop** (status "em andamento" ou erro), 07/12/2026. Caso da P26767: 44 páginas em 33 PDFs, a pág. 41 em andamento e a soma dava 43.
+  - O arquivo vira **pendência**, em vez de sumir da conta.
+  - A pendência é casada com o relatório do Preflight+ que tem as mesmas páginas no nome (`pag_41` ↔ `p-41`, `pag_02_03` ↔ `p-02E03`, `pag_16a20` ↔ `p-16a20`). Uma **cópia** dessa medida entra no lugar do arquivo do PitStop, com o nome e o elemento dele e um aviso. O relatório original continua na reserva do Preflight+, que mostra tudo o que o Prinergy mediu (a 1ª versão tirava a página de lá, e o Prinergy parecia ter contado 43).
+  - Sem par, a pendência aparece em vermelho no modal.
+  - O modal mostra a **soma das páginas marcadas por elemento**.
+- **Páginas soltas agrupadas** (07/12/2026): na janela, os arquivos com o mesmo elemento sugerido e o mesmo formato viram **uma linha**, com um seletor para todos. No jornal da P26767, os 33 PDFs viraram "33 arquivos · 44 pág.".
+  - Os sugeridos juntam entre fontes, incluindo a página coberta pelo Preflight+.
+  - Os sem sugestão ficam num grupo próprio por fonte (a reserva do Preflight+ não se mistura).
+  - Abrindo o grupo, dá para mudar um arquivo só; o seletor do grupo mostra "(vários)".
+  - Os avisos do grupo não se repetem, e o "não é múltiplo de 4" de cada página solta dá lugar ao do total do miolo.
+  - O agrupamento sai da leitura, não da escolha, para as linhas não pularem.
+- **Quais páginas são só preto** (07/12/2026): a observação do elemento diz "Arquivo: 43 páginas coloridas, 1 só preto (pág. 6)". O campo `paginasSoPreto` vem na numeração do trabalho.
+  - **PitStop:** só conta por arquivo. Com página solta ou arquivo todo colorido/todo PB, sabe quais pelo nome (`pag_06` → 6).
+  - **Arquivo misto:** completa com as chapas por página do Preflight+ do mesmo arquivo, só se a conta de PB bater com a do PitStop (o Preflight+ vê chapas, não tinta; na P26767 ele vê CMYK na pág. 6, que é só preto).
+  - Sem como saber, a observação diz "mais N sem identificar".
+  - A página coberta pelo Preflight+ passou a entrar na conta de coloridas × PB (antes dava 42 + 1 = 43).
+
+## 15b. Pasta e envio de arquivos da revisão — 07/12/2026
+
+- Em "Registrar alteração", abaixo de "Pasta dos arquivos da revisão": campo **Nome da nova pasta** (padrão REV{n}, ou "alteracao 07-12-26") + **Criar pasta**. O caminho no campo é atualizado com o caminho real.
+- **Onde cria:** sempre dentro da pasta das revisões da OP (Configurações › Geral, até o trecho da REV; sem modelo, a pasta da OP).
+  - A tela manda só o nome (sem `\ / : * ? " < > |`, sem `..`, sem nome reservado do Windows).
+  - O "P26767" é resolvido para o nome real (P26767_JORNAL…), mesmo que `Originais_cliente` ainda não exista.
+  - Se a pasta da OP não existe no servidor, recusa (não cria uma pasta de OP falsa em Jobs).
+  - Modelo sem {op} também é recusado.
+- **Envio:** depois de criar, aparece a área "arraste aqui / Escolher arquivos", com barra de progresso (XMLHttpRequest).
+  - `POST /checklists/:id/alteracoes/arquivos?nome=REV1` em multipart; o busboy grava direto na rede, sem memória, até 4 GB por arquivo e 100 por envio.
+  - Enquanto chega, o arquivo fica como `.enviando`; o que ficou pela metade é apagado.
+  - Nome repetido vira "arquivo (2).pdf" (nunca sobrescreve); caminho que o navegador mande no nome é descartado.
+  - Se o caminho do campo for trocado à mão, o envio fica bloqueado.
+- **Apagar envio errado:** cada arquivo enviado tem uma caixa de seleção, com "selecionar todos", e o botão **Apagar selecionados (N)** pede confirmação ("Não tem como desfazer").
+  - `POST /checklists/:id/alteracoes/arquivos/apagar {nome, arquivos[]}`.
+  - O servidor só apaga arquivo comum, pelo nome exato, dentro da subpasta; nome com caminho, pasta ou atalho é recusado. O que já não estava lá volta em `naoEncontrados`.
+  - A tela só oferece os arquivos enviados nela mesma (sem banco, o servidor não sabe quem mandou o quê). Arquivo de outro envio se apaga pelo Explorer.
+- **Nada vai para o banco** (pedido do usuário): nem os arquivos nem a lista de nomes, e não há auditoria do envio. Só o caminho da pasta segue no registro da REV, como antes.
 
 ## 16. Box "Preflight do arquivo" — 03/12/2026
 
@@ -426,3 +461,112 @@ Problema: depois do checklist o cliente manda alterações em vários dias (1 p�
   - **Preflight+:** `<results><hits rule_id severity>` de cada `*_OrigFileRep_en.xml`, com o nome da regra do perfil. As regras comuns são traduzidas (resolução, texto < 4,5 pt, cor de registro, RGB, Lab/ICC, tamanhos diferentes…) e as páginas compactadas (1-3,7).
 - O box mostra primeiro os arquivos com erro, depois os com aviso. Informações e correções do PitStop ficam recolhidas, assim como os arquivos sem problema.
 - No preenchimento, **"Copiar para Problemas no arquivo"** (opcional: incluir avisos) acrescenta o texto ao campo, que continua editável. Lembrete: problema no arquivo segue para o PCP ao concluir.
+
+## 17. Aviso ao cliente no quadro — 07/12/2026
+
+Controle do que foi informado ao cliente: a pré anota um problema (imagem em baixa…), e a recepção ou o comercial avisa o cliente fora do sistema (e-mail, telefone). Antes ninguém sabia se e quando o cliente foi avisado.
+
+- **Barra à esquerda do card** em "Conferência por setor":
+  - 🟠 laranja: há problema a avisar;
+  - 🔴 vermelha: a avisar há mais que o prazo do alerta (Configurações › Geral, o mesmo das alterações, padrão 3 h);
+  - 🟢 verde: cliente avisado;
+  - sem barra: conferência interna ("conferir com o orçamento no ERP").
+- **Quais cards pedem aviso:**
+  - automático, quando a rodada conclui com problema (Problemas no arquivo ou item com problema);
+  - manual, no repasse arrastando, com a caixa "Precisa avisar o cliente".
+  - Cada problema novo recomeça a contagem e apaga o "avisado" anterior.
+- **Card sem problema marcado** (conferência simples): quem executa no setor também vê **"Marcar cliente avisado"**, discreto, para registrar uma ligação ou um e-mail mesmo assim. Ao marcar, o card fica verde.
+- **Botão "Cliente avisado"** (quem executa no setor do card): canal (telefone, e-mail, WhatsApp, pessoalmente, outro), observação e, se a OP está "Aguardando decisão", a opção de passar para **Aguardando arquivo do cliente**.
+  - **desfazer** volta a barra e o status que o aviso mudou (se nada mudou depois).
+- **Registro:** na pendência (`avisarClienteDesde`, `clienteAvisadoEm/Por/Canal/Obs`, enum `CanalAviso`, migração `20261207120000_aviso_cliente`) e na **tramitação** ("Cliente avisado por telefone — aguardando arquivo do cliente", com a observação), que aparece na linha do tempo da OP. Auditoria como PENDENCIA_ACAO.
+- **Migração:** as pendências em aberto cujo motivo não é a conferência simples já entram como "avisar" (P26913 e P26924 no dia).
+- **Rotas:** `POST /pendencias/:id/cliente-avisado {canal, observacao?, aguardarArquivo?, versao?}`, `POST /pendencias/:id/cliente-avisado/desfazer`; `POST /pendencias/:id/mover` aceita `avisarCliente`.
+- **Arquivo novo chegou** (07/12/2026): ao soltar um card **"Aguardando arquivo"** na coluna do setor que preenche o checklist (Pré-impressão), abre a janela **"Registrar alteração do cliente"**, a mesma da tela de alterações, com a OP fixa.
+  - Ao registrar, a REV entra no quadro de alterações e o card vai para a pré, com o comentário "Arquivo novo do cliente — REVn registrada".
+  - "Só repassar, sem registrar alteração" volta ao repasse comum; Cancelar não muda nada.
+  - O quadro recebe `checklist.enderecoRede` e `versao.modelo.setorPreenchimentoId`, e o `onDone` do RegistrarAlteracao passa a REV criada.
+- **Correção (07/12/2026):** ao sair de "Aguardando arquivo" (repasse arrastando sem marcar aviso, ou ação do fluxo), o aviso daquele problema acaba: a barra some, em vez de continuar verde na pré com o "avisado" do 1º problema. O histórico fica na linha do tempo. A tela segue a mesma regra no arrastar.
+
+## 18. Pendência separada: arquivo × estrutura (07/12)
+
+- Conferência com problema de **arquivo** (ficha "Problemas no arquivo") **e** de **estrutura** (itens marcados como Problema: páginas, formato… × orçado) abre **duas pendências** (`Pendencia.parte` = `ARQUIVO` / `ESTRUTURA`; migração `20261207150000_parte_pendencia`). Arquivo nasce com "avisar o cliente"; estrutura não. Só um dos dois (ou nenhum) continua uma pendência só (`GERAL`), como antes.
+- Cada parte anda sozinha no quadro (selo "Arquivo"/"Estrutura" no card). A OP só fica APROVADA quando não sobra parte aberta; cancelar a OP numa parte cancela a outra. Na parte ARQUIVO, "resolver"/"aceitar divergência" não mexem nos itens da conferência (são da estrutura).
+- Pendência antiga com os dois motivos juntos: botão **Separar** no card (quem executa no setor) → escolhe o setor de cada parte entre o setor atual e os **destinos dos fluxos** dele (Configurações › Fluxo). `GET/POST /pendencias/:id/separar`. A original fica com a estrutura (e o histórico); o arquivo vira pendência nova levando o aviso ao cliente (e o "aguardando arquivo").
+- Rodada nova numa OP separada: a parte que mudou volta para a conferência; a que não mudou e está ABERTA segue onde está (ex.: Comercial revendo orçamento); a que não aparece mais é encerrada como resolvida.
+- Quadro: o botão de registrar aviso virou "Marcar como avisado" (contorno), para não ser confundido com o status "Cliente avisado".
+- Ajuste (P26767): "Corrigir checklist" agora atualiza o motivo das pendências abertas (ex.: "Problemas no arquivo" incluído depois liga o "avisar o cliente"). O "Separar" aparece em toda pendência única com problema: a janela traz o motivo de cada parte sugerido pela conferência e editável — o que não foi registrado (ex.: páginas só no comentário) se descreve ali.
+- Ajuste 2 (P26767 recriada): as **divergências do quadro "Orçado × Ficha"** (JDF do Metrics) vão junto na conclusão e na correção (`divergenciasOrcado`, guardadas na rodada — migração `20261207170000_divergencias_orcado`) e contam como **problema de estrutura** ("Diverge do orçado: Total de páginas: orçado 52 × ficha 44"). Com "Problemas no arquivo" junto, a conclusão já separa em duas. Não travam o "Liberar" (são conferência com o ERP). O botão **"Separar arquivo e estrutura"** também aparece no painel de decisão da página da OP.
+- Ajuste 3: na **conclusão**, quando vai separar (arquivo + estrutura), o rodapé mostra "Vai separar em duas pendências: Arquivo → [setor] · Estrutura → [setor]" — opções = conferência do modelo + destinos dos fluxos dela (`GET /pendencias/destinos/:setorId`); `destinoArquivoId`/`destinoEstruturaId` no concluir (fora dos fluxos, fica na conferência). Uma OP já separada não mostra "Separar" (cada card já é uma parte).
+- Ajuste 4: **setor padrão de cada parte no modelo** (Configurações › Checklists: "Arquivo" ex. Recepção, "Estrutura" ex. Comercial/PCP; `Modelo.setorArquivoId/setorEstruturaId`, migração `20261207180000_modelo_setores_partes`). Na conclusão, os seletores já vêm com o padrão e são **obrigatórios** (sem padrão, quem conclui escolhe); a API também aplica o padrão se a tela não mandar. Na página da OP, cada painel de parte tem a faixa "PENDÊNCIA DO ARQUIVO · resolve com o cliente" / "PENDÊNCIA DA ESTRUTURA · páginas, formato… × orçado".
+- Ajuste 5 (retorno do cliente): cadastradas no Fluxo (07/12) — Recepção: **"Cliente aprovou como está"** (RESOLVER, exige comentário; na parte ARQUIVO encerra só ela e aprova a OP se não sobrar parte) e **"Cliente vai enviar arquivo novo"** (AGUARDAR_ARQUIVO, fica na Recepção); Pré-impressão: **"Arquivo novo chegou — refazer checklist"** (REABRIR_CHECKLIST a partir de ABERTA, depois de arrastar o card "aguardando arquivo" para a pré e registrar a REV).
+
+## 19. Aprovação do cliente (08/12/2026)
+
+- Substitui a ficha técnica impressa e assinada. Na página da OP, o quadro **"Aprovação do cliente"** fica no topo da coluna lateral. Ele mostra a situação: sem aprovação, aprovado, aprovado com ressalva, reprovado ou "REV nova, aguardando aprovação". Tem também o botão **"Registrar aprovação do cliente"** e o histórico, com os comprovantes.
+- **Registrar:** escolhe o resultado (aprovado, com ressalva ou reprovado) e o meio (InSite, prova de cor, prova montada, protótipo, e-mail, WhatsApp, telefone, pessoalmente ou outro).
+  - O meio vem sugerido pelos serviços da OP. A data e a hora podem ser de antes (não do futuro). A versão já vem na atual.
+  - Quem aprovou: um contato do cliente ou o nome digitado.
+  - A observação é obrigatória na ressalva ou na reprovação.
+  - Os comprovantes (prints colados ou arrastados) são opcionais.
+  - **Quem registra:** quem executa num setor marcado **"Registra aprovação do cliente"** em Configurações › Setores, além da gestão. Começa com Recepção e Pré-impressão (migração `20261208120000_setor_registra_aprovacao`). Para os outros setores, o botão nem aparece.
+- **Aprovar** (com ou sem ressalva) encerra a pendência do **arquivo**, e a OP fica aprovada se não sobrar outra parte. Reprovado não mexe na pendência.
+- **REV nova** depois de aprovado: a situação passa a "aguardando nova aprovação".
+- **Desfazer:** só quem registrou ou a gestão, sempre com motivo. Fica riscado no histórico e nunca se apaga.
+- Selo da situação na lista de OPs e no quadro de conferência.
+- **API:** `GET/POST /checklists/:id/aprovacoes` e `POST /checklists/:id/aprovacoes/:aprovacaoId/desfazer`. Tabela `aprovacoes_cliente` (migração `20261208090000_aprovacao_cliente`); as imagens ganharam `aprovacaoId`.
+
+## 20. Linha do tempo da OP (08/12/2026)
+
+- **Onde:** menu **"Linha do tempo da OP"**, ou o botão "Linha do tempo" no topo da página da OP. Digita o nº da OP (P26767 ou p26767) e escolhe na lista; com um resultado exato, abre direto.
+- **O que mostra:**
+  - **Cabeçalho:** abertura, encerramento (ou "em andamento") e tempo total.
+  - **Tempo em cada setor:** soma das etapas. Partes separadas correm em paralelo, então a soma pode passar do total.
+  - **Etapas, com duração:**
+    - fila e preenchimento de cada rodada;
+    - "Pendência com o setor" e "Aguardando arquivo do cliente", por setor e por parte;
+    - revisões aguardando arte-final e em execução.
+
+    A etapa em andamento fica destacada e o tempo dela anda com o relógio.
+  - **Tudo o que aconteceu, por dia:** data e hora, quem fez, setor (de → para), parte (ARQUIVO/ESTRUTURA) e comentário. Entram:
+    - abertura, rodadas (fila, assumida, concluída);
+    - cada passo das pendências;
+    - REVs, aprovações e aprovações desfeitas;
+    - correções;
+    - avisos ao cliente, serviços, orçado do Metrics, preflight, imagens e exclusão.
+- **Como os dados são montados:** nada novo é gravado; tudo sai do que já existe (rodadas, tramitações, alterações, aprovações, correções e auditoria). Função pura `montarLinhaTempo`, em `linha-tempo/dominio`.
+- **OP excluída:** continua sendo achada pela auditoria (selo "Excluída") e mostra o que ficou registrado lá, sem as etapas.
+  - A partir de agora, a abertura e a exclusão gravam o nº interno da OP na auditoria. Assim, as ações das pendências de uma OP excluída também aparecem.
+- **API:** `GET /linha-tempo?op=P26767` (busca) e `GET /linha-tempo/:id`.
+
+## 21. Quem avisa o cliente (08/12/2026)
+
+- Configurações › Setores ganhou **"Avisa o cliente"** (`Sector.avisaCliente`, migração `20261208140000_setor_avisa_cliente`). Já vem marcado em Recepção e Pré-impressão.
+- **No quadro de conferência:** o botão "Marcar como avisado" (e o "desfazer") só aparece nos cards que estão num setor marcado, para quem executa nele. Ex.: a parte ESTRUTURA no Comercial ou no PCP não mostra o botão.
+- **Na API:** `POST /pendencias/:id/cliente-avisado` recusa a pendência que está num setor não marcado.
+
+## 22. Recado entre setores (08/12/2026)
+
+- **Para que serve:** um setor fala com o card que está em outro **sem mover a pendência**. Ex. (P26767): o Comercial está revendo o orçamento (estrutura) e pede à Recepção, que está com o arquivo, que siga com as provas e a aprovação do cliente.
+- **Mandar:** na página da OP, no painel do card de destino, o botão **"Mandar recado para {setor}"**. Aparece para quem executa em outro setor; a gestão vê sempre. Os usuários do setor de destino recebem uma notificação (sino).
+- **No quadro:** o card fica com contorno roxo e o selo "Recado do Comercial: …" até alguém de lá dar ciente.
+- **Ciente:** dentro do card (painel da OP), quem executa no setor do card registra **"Ciente"**, com resposta opcional. Quem mandou é notificado. Os recados ficam no card com quem/quando e aparecem na **linha do tempo** da OP.
+- **API e dados:** `POST /pendencias/:id/recados` `{texto}` e `POST /pendencias/:id/recados/:recadoId/ciente` `{resposta?}`. Tabela `recados_pendencia` (migração `20261208160000_recado_pendencia`). O quadro recebe só os recados sem ciente; o detalhe da OP recebe todos.
+
+## 23. REV depois de aprovada volta para a conferência (08/12/2026)
+
+- **O que acontece:** quando a pré **conclui** uma REV, o card do **arquivo** volta para o quadro "Conferência por setor" se a OP ainda não tem aprovação do cliente para essa versão.
+  - O card vai para o setor do arquivo no modelo (ex.: Recepção) com "REVn concluída — enviar ao cliente para aprovação".
+  - A barra "Avisar o cliente" volta, e a OP passa a "em conferência".
+- **Como fecha:** registrar a aprovação da REV fecha o card e a OP volta a "aprovada". A tramitação mantém o histórico no mesmo card.
+- **Card já ativo:** a REV é registrada nele e o aviso ao cliente volta a ser pedido. Num card único (GERAL), o motivo não é trocado, porque guarda também a estrutura.
+- **Quando nada muda:** só registrar a REV não mexe no quadro (quem faz é a pré, no quadro de Alterações). A conclusão também não mexe em OP cancelada, em OP ainda em preenchimento ou em REV já aprovada.
+
+## 24. Serviços realizados — "O que realizar" com caixinha (08/12/2026)
+
+- **Na página da OP:** cada serviço do "O que realizar" (prova montada, InSite, prova Epson…) tem uma caixinha. Ao ticar, ficam gravados o dia, a hora e quem fez. A observação é opcional e só existe na API por enquanto. Embaixo aparece "1 de 3 realizado(s)" ou "Tudo realizado".
+- **Quem marca:** quem executa num setor com **"Marca serviços realizados"** em Configurações › Setores (já vem em Recepção e Pré-impressão), além da gestão. **Quem desmarca** (engano): quem marcou ou a gestão; a desmarcação fica na auditoria.
+- **Nas outras telas:** na fila e no preenchimento, os serviços feitos aparecem verdes com ✓; passando o mouse, mostra quem fez e quando.
+- **Na linha do tempo da OP:** "Prova montada realizada" e "… desmarcado".
+- **API e dados:**
+  - `POST` e `DELETE /checklists/:id/servicos/:servicoId/realizado`.
+  - Tabela `servicos_realizados`, uma marca por serviço da OP, que guarda o nome do serviço no momento. Coluna `sectors.marcaServicos`. Migração `20261208180000_servico_realizado`.

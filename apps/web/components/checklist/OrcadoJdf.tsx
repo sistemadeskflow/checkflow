@@ -4,7 +4,7 @@ import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { ApiError } from '@/lib/api';
 import { useBuscarOrcado, useMasterData, useOrcado } from '@/lib/hooks';
-import { compararComFicha, ENCADERNACAO_JDF, opFsc, type Situacao } from '@/lib/orcado';
+import { compararComFicha, ENCADERNACAO_JDF, opFsc, type LinhaComparacao, type Situacao } from '@/lib/orcado';
 import { dataHora } from '@/lib/rotulos';
 import type { FichaEdicao } from './FichaTecnicaForm';
 
@@ -18,18 +18,27 @@ const SITUACAO: Record<Situacao, { icone: string; cor: string; rotulo: string }>
   INFO: { icone: 'ri-information-line', cor: 'var(--text-3)', rotulo: 'informativo' },
 };
 
+/** Orçado (JDF) × ficha ao vivo — a mesma comparação do quadro vai junto na conclusão. */
+export function useComparacaoOrcado(checklistId: string, clienteNome: string, ficha: FichaEdicao | null) {
+  const { data } = useOrcado(checklistId);
+  const { data: master = [] } = useMasterData();
+  const nomes = useMemo(() => new Map(master.map((m) => [m.id, m.name])), [master]);
+  const orcado = data?.orcado ?? null;
+  const linhas = useMemo(() => (orcado ? compararComFicha(orcado, ficha, clienteNome, nomes) : []), [orcado, ficha, clienteNome, nomes]);
+  return { data, orcado, linhas };
+}
+
+/** "Total de páginas: orçado 40 × ficha 44" — o que diverge vira problema de estrutura na pendência. */
+export const textoDivergencia = (l: LinhaComparacao) => `${l.campo}: orçado ${l.orcado} × ficha ${l.ficha}`;
+
 /**
  * Orçado × ficha: busca o JDF da OP no Metrics e compara, ao vivo, com a ficha técnica
  * (a que está sendo editada no preenchimento, ou a salva na tela da OP).
  */
 export default function OrcadoJdf({ checklistId, clienteNome, ficha }: { checklistId: string; clienteNome: string; ficha: FichaEdicao | null }) {
-  const { data } = useOrcado(checklistId);
+  const { data, orcado, linhas } = useComparacaoOrcado(checklistId, clienteNome, ficha);
   const buscar = useBuscarOrcado(checklistId);
-  const { data: master = [] } = useMasterData();
   const [aberto, setAberto] = useState(true);
-  const nomes = useMemo(() => new Map(master.map((m) => [m.id, m.name])), [master]);
-  const orcado = data?.orcado ?? null;
-  const linhas = useMemo(() => (orcado ? compararComFicha(orcado, ficha, clienteNome, nomes) : []), [orcado, ficha, clienteNome, nomes]);
   const divergencias = linhas.filter((l) => l.situacao === 'DIVERGE').length;
   const faltas = linhas.filter((l) => l.situacao === 'FALTA').length;
 

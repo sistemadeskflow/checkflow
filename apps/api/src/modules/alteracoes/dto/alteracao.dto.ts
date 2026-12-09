@@ -167,3 +167,21 @@ export class CancelarAlteracaoDto {
   @MaxLength(1000)
   motivo: string;
 }
+
+/** Subpasta da revisão no servidor ("REV1", "alteracao 07-12-26") — só o nome, nunca caminho. */
+export class PastaRevisaoDto {
+  @ApiProperty({ example: 'REV1' })
+  @IsString()
+  @MaxLength(80)
+  nome!: string;
+}
+
+/** Arquivos enviados por engano, a apagar da pasta da revisão (só nomes, sem caminho). */
+export class ApagarArquivosRevisaoDto extends PastaRevisaoDto {
+  @ApiProperty({ type: [String], example: ['arte capa.pdf'] })
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @MaxLength(200, { each: true })
+  arquivos!: string[];
+}

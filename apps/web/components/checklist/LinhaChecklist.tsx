@@ -4,13 +4,15 @@ import Link from 'next/link';
 import { STATUS_CHECKLIST, STATUS_PENDENCIA, tempoDesde } from '@/lib/rotulos';
 import type { ChecklistResumo } from '@/lib/types';
 import { Selo } from '@/components/ui/form';
+import SeloAprovacao from './SeloAprovacao';
 
 /** Linha de checklist nas listas: nº, referência, cliente, modelo, situação e onde está. */
 export default function LinhaChecklist({ checklist, agora }: { checklist: ChecklistResumo; agora: number }) {
   const pendencia = checklist.pendencias[0];
   const rodada = checklist.rodadas[0];
   const onde = pendencia
-    ? pendencia.setorAtual.name
+    ? // separada em arquivo e estrutura: pode estar em dois setores
+      [...new Set(checklist.pendencias.map((p) => p.setorAtual.name))].join(' + ')
     : rodada && !rodada.concluidaEm
       ? rodada.setor.name
       : null;
@@ -41,6 +43,7 @@ export default function LinhaChecklist({ checklist, agora }: { checklist: Checkl
           <i className="ri-map-pin-2-line" /> {onde} · {tempoDesde(checklist.atualizadoEm, agora)}
         </span>
       )}
+      <SeloAprovacao resumo={checklist} />
       {pendencia ? <Selo rotulo={STATUS_PENDENCIA[pendencia.status]} /> : <Selo rotulo={STATUS_CHECKLIST[checklist.status]} />}
     </Link>
   );

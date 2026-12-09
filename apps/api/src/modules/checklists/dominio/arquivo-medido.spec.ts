@@ -1,4 +1,4 @@
-import { lerPitStop, lerPreflight, nomeDoRelatorio, sugerirElemento } from './arquivo-medido';
+import { cobrirPendentes, completarPaginasPb, lerPitStop, lerPreflight, nomeDoRelatorio, paginasDoNome, sugerirElemento } from './arquivo-medido';
 
 // trecho real do checklist_P1.json do PitStop (P26372)
 const PITSTOP = JSON.stringify({
@@ -42,7 +42,7 @@ const CMYK = ['Cyan', 'Magenta', 'Yellow', 'Black'];
 
 describe('medição do arquivo — PitStop', () => {
   it('lê páginas, formato, cores (misto) e avisos; item com erro vira aviso', () => {
-    const { arquivos, erros } = lerPitStop([{ arquivo: 'checklist_P1.json', conteudo: '﻿' + PITSTOP }]);
+    const { arquivos, pendentes } = lerPitStop([{ arquivo: 'checklist_P1.json', conteudo: '﻿' + PITSTOP }]);
     expect(arquivos).toHaveLength(1);
     expect(arquivos[0]).toMatchObject({
       fonte: 'PITSTOP',
@@ -60,7 +60,76 @@ describe('medição do arquivo — PitStop', () => {
       resumoCores: 'misto (51 color., 1 PB)',
     });
     expect(arquivos[0].avisos).toEqual(['A resolução da imagem é 70 x 70 ppi', 'A resolução da imagem é 125 x 125 ppi']);
-    expect(erros[0]).toMatch(/x\.pdf sem medição/);
+    expect(pendentes).toEqual([{ nome: 'x.pdf', componente: 'Miolo', produto: '1', motivo: 'erro: FileNotFoundError(...)', cobertoPor: null }]);
+  });
+
+  // P26767: 33 PDFs de páginas soltas; o PitStop ainda não tinha medido a pág. 41 ("em andamento")
+  // e a soma dava 43 em vez de 44
+  it('arquivo ainda em andamento no PitStop vira pendência, coberta pelo Preflight+ das mesmas páginas', () => {
+    const doc = JSON.parse(PITSTOP);
+    doc.itens = {
+      'Miolo|pag_40': { ...doc.itens['Miolo|job_42409'], nome: 'offline_#08_pag_40.pdf', nome_final: 'P26767_P1_Miolo_offline_#08_pag_40_v1.pdf' },
+      'Miolo|pag_41': { componente: 'Miolo', nome: 'offline_#08_pag_41.pdf', status: 'em andamento', medicao: null },
+    };
+    const { arquivos, pendentes } = lerPitStop([{ arquivo: 'checklist_P1.json', conteudo: JSON.stringify(doc) }]);
+    expect(arquivos).toHaveLength(1);
+    expect(pendentes).toEqual([{ nome: 'offline_#08_pag_41.pdf', componente: 'Miolo', produto: '1', motivo: 'em andamento', cobertoPor: null }]);
+
+    const preflight = [lerPreflight('P26767-JORNAL-p-41_OrigFileRep_en.xml', relatorio([CMYK])), lerPreflight('P26767-JORNAL-p-40_OrigFileRep_en.xml', relatorio([CMYK]))].map(
+      (a) => ({ ...a, sugestao: null }),
+    );
+    const r = cobrirPendentes(pendentes, preflight);
+    expect(r.pendentes[0].cobertoPor).toBe('P26767-JORNAL-p-41');
+    // cópia no lugar do arquivo do PitStop…
+    expect(r.substitutos).toHaveLength(1);
+    expect(r.substitutos[0]).toMatchObject({ nome: 'offline_#08_pag_41.pdf', fonte: 'PREFLIGHT', sugestao: 'Miolo', tipoSugerido: 'CADERNO', paginas: 1 });
+    expect(r.substitutos[0].id).not.toBe(preflight[0].id);
+    expect(r.substitutos[0].avisos[0]).toMatch(/PitStop ainda sem medição \(em andamento\) — medida do Preflight\+ do Prinergy \(P26767-JORNAL-p-41\)/);
+    // …e a reserva do Preflight+ não perde a página (o Prinergy continua com as 44)
+    expect(preflight.map((a) => a.nome)).toEqual(['P26767-JORNAL-p-41', 'P26767-JORNAL-p-40']);
+    expect(preflight[0].sugestao).toBeNull();
+  });
+
+  it('pendência sem relatório das mesmas páginas continua pendente', () => {
+    const r = cobrirPendentes([{ nome: 'capa.pdf', componente: 'Capa', produto: '1', motivo: 'em andamento', cobertoPor: null }], [lerPreflight('P1-p-41_OrigFileRep_en.xml', relatorio([CMYK]))]);
+    expect(r.pendentes[0].cobertoPor).toBeNull();
+    expect(r.substitutos).toEqual([]);
+  });
+
+  it('quais páginas são só preto: página solta pelo nome; misto completado pelo Preflight+ se a conta bater', () => {
+    const doc = JSON.parse(PITSTOP);
+    const base = doc.itens['Miolo|job_42409'];
+    doc.itens = {
+      pb: { ...base, nome: 'offline_#08_pag_06.pdf', nome_final: 'P26767_P1_Miolo_offline_#08_pag_06_v1.pdf', medicao: { ...base.medicao, paginas: 1, miolo: { coloridas: 0, pb: 1, rotulo: '1x1' } } },
+      cor: { ...base, nome: 'offline_#08_pag_16a20.pdf', nome_final: 'P26767_P1_Miolo_offline_#08_pag_16a20_v1.pdf', medicao: { ...base.medicao, paginas: 5, miolo: { coloridas: 5, pb: 0, rotulo: '4x4' } } },
+      misto: base, // 52 páginas, 51 coloridas + 1 PB, sem dizer qual
+    };
+    const { arquivos } = lerPitStop([{ arquivo: 'checklist_P1.json', conteudo: JSON.stringify(doc) }]);
+    expect(arquivos.map((a) => a.paginasSoPreto)).toEqual([[6], [], null]);
+
+    const chapas = Array.from({ length: 52 }, (_, i) => (i === 37 ? ['Black'] : CMYK));
+    const certo = lerPreflight('P26372-SIMPLEX_OrigFileRep_en.xml', relatorio(chapas));
+    expect(certo.paginasSoPreto).toEqual([38]);
+    expect(completarPaginasPb(arquivos, [certo])[2].paginasSoPreto).toEqual([38]);
+    // Preflight+ com outra conta (vê chapas, não tinta): não chuta
+    const outro = lerPreflight('P26372-SIMPLEX_OrigFileRep_en.xml', relatorio(chapas.map((c, i) => (i < 2 ? ['Black'] : c))));
+    expect(completarPaginasPb(arquivos, [outro])[2].paginasSoPreto).toBeNull();
+    // folha do Preflight+ na numeração do trabalho
+    expect(lerPreflight('P26767-JORNAL-p-30e31_OrigFileRep_en.xml', relatorio([CMYK, ['Black']])).paginasSoPreto).toEqual([31]);
+  });
+
+  it('páginas pelo nome do arquivo, iguais entre PitStop e Prinergy', () => {
+    const pares: [string, string][] = [
+      ['offline_#08_pag_41.pdf', 'P26767-JORNAL-p-41'],
+      ['offline_#08_pag_02_03.pdf', 'P26767-JORNAL-p-02E03'],
+      ['offline_#08_pag_14_15.pdf', 'P26767-JORNAL-p-14e15'],
+      ['offline_#08_pag_16a20.pdf', 'P26767-JORNAL-p-16a20'],
+    ];
+    for (const [pitstop, prinergy] of pares) expect(paginasDoNome(pitstop)).toBe(paginasDoNome(prinergy));
+    expect(paginasDoNome('offline_#08_pag_16a20.pdf')).toBe('16,17,18,19,20');
+    expect(paginasDoNome('offline_#08_pag_02_03.pdf')).toBe('2,3');
+    expect(paginasDoNome('P26767_P1_Miolo_offline_#08_pag_04_v1_07-12-08h45.pdf')).toBe('4');
+    expect(paginasDoNome('job_42409_Sabbia_Catálogo.pdf')).toBeNull();
   });
 
   it('rótulo 1x0 → só preto na frente; JSON inválido vira erro', () => {

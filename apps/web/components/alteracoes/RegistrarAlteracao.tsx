@@ -18,6 +18,7 @@ import { montarPastaAlteracao } from "@/lib/pasta-trabalho";
 import { STATUS_CHECKLIST } from "@/lib/rotulos";
 import type { CanalAlteracao } from "@/lib/types";
 import { Selo } from "@/components/ui/form";
+import PastaDaRevisao from "./PastaDaRevisao";
 
 const inputStyle = {
   background: "var(--bg-2)",
@@ -53,7 +54,8 @@ export default function RegistrarAlteracao({
   onDone,
 }: {
   op?: OpEscolhida;
-  onDone?: () => void;
+  /** recebe a REV registrada (quem abriu pode seguir com ela — ex.: repassar o card no quadro) */
+  onDone?: (criada: { id: string; numero: number }) => void;
 }) {
   const [busca, setBusca] = useState("");
   const [escolhida, setEscolhida] = useState<OpEscolhida | null>(
@@ -73,6 +75,8 @@ export default function RegistrarAlteracao({
   const [observacao, setObservacao] = useState("");
   const [substitui, setSubstitui] = useState(false);
   const [prints, setPrints] = useState<string[]>([]);
+  // muda a cada registro: zera a pasta criada e os arquivos enviados
+  const [rodada, setRodada] = useState(0);
 
   const proxima = (revs.at(-1)?.numero ?? 0) + 1;
   const naoAssumidas = revs.filter((r) => r.status === "RECEBIDA");
@@ -97,6 +101,7 @@ export default function RegistrarAlteracao({
     setObservacao("");
     setSubstitui(false);
     setPrints([]);
+    setRodada((r) => r + 1);
     if (!opFixa) {
       setEscolhida(null);
       setBusca("");
@@ -150,7 +155,7 @@ export default function RegistrarAlteracao({
             `OP ${op.referencia}: REV${criada.numero} registrada — está no quadro de alterações`,
           );
           limpar();
-          onDone?.();
+          onDone?.(criada);
         },
         onError: (err) =>
           toast.error(
@@ -351,6 +356,15 @@ export default function RegistrarAlteracao({
           className="w-full px-3 py-2 rounded-md text-[13px] outline-none font-mono"
           style={inputStyle}
         />
+        {op && (
+          <PastaDaRevisao
+            key={`${op.id}:${rodada}`}
+            checklistId={op.id}
+            sugestao={`REV${proxima}`}
+            pastaAtual={pastaFinal}
+            onPasta={setPasta}
+          />
+        )}
       </div>
 
       <div>

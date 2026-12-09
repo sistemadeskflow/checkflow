@@ -19,15 +19,102 @@ export interface ArquivoMedido {
   coresVerso: string[];
   paginasColoridas: number | null;
   paginasPb: number | null;
+  /** páginas só preto na numeração do trabalho; null = contadas mas sem saber quais */
+  paginasSoPreto?: number[] | null;
   resumoCores: string;
   acabamentos: AcabamentoArquivo[];
   avisos: string[];
   sugestao: string | null;
   tipoSugerido: TipoElemento;
 }
+/** Páginas "1,2,3,7" → "1-3, 7". */
+export function faixas(paginas: number[]): string {
+  const ord = [...new Set(paginas)].sort((a, b) => a - b);
+  const partes: string[] = [];
+  for (let i = 0; i < ord.length; ) {
+    let j = i;
+    while (j + 1 < ord.length && ord[j + 1] === ord[j] + 1) j++;
+    partes.push(j > i ? `${ord[i]}-${ord[j]}` : String(ord[i]));
+    i = j + 1;
+  }
+  return partes.join(', ');
+}
+
+/** " (págs. 6, 41)" — quais páginas do elemento são só preto, quando a medição diz. */
+export function quaisSoPreto(arquivos: ArquivoMedido[]): string {
+  const comPb = arquivos.filter((a) => (a.paginasPb ?? 0) > 0);
+  const conhecidas = comPb.flatMap((a) => a.paginasSoPreto ?? []);
+  if (!conhecidas.length) return '';
+  const semSaber = comPb.filter((a) => !a.paginasSoPreto).reduce((s, a) => s + (a.paginasPb ?? 0), 0);
+  const lista = `${conhecidas.length > 1 ? 'págs.' : 'pág.'} ${faixas(conhecidas)}`;
+  return ` (${lista}${semSaber ? `; mais ${semSaber} sem identificar` : ''})`;
+}
+
+/** Arquivos com a mesma sugestão (ou ambos sem) e o mesmo formato — uma linha só na janela. */
+export interface GrupoArquivos {
+  chave: string;
+  /** elemento sugerido; null = grupo "não usar" (reserva do Preflight+, camadas…) */
+  sugestao: string | null;
+  arquivos: ArquivoMedido[];
+  paginas: number;
+  larguraMm: number | null;
+  alturaMm: number | null;
+}
+
+/** Nº da 1ª página no nome (ordem natural "pag_2" < "pag_10"); sem número vai para o fim. */
+function primeiraPagina(nome: string) {
+  const achados = [...nome.matchAll(/(?:^|[^a-z])(?:pag(?:ina)?s?[\s._-]*|pg[\s._-]*|p[\s._-]+)(\d{1,4})/gi)];
+  return achados.length ? Number(achados[achados.length - 1][1]) : 1e9;
+}
+
+/**
+ * Junta os arquivos de páginas soltas (jornal em 33 PDFs, catálogo por caderno…) numa linha por
+ * elemento + formato + fonte, para escolher o elemento uma vez só. Arquivo sozinho fica sozinho.
+ */
+export function agruparArquivos(arquivos: ArquivoMedido[]): GrupoArquivos[] {
+  const grupos = new Map<string, GrupoArquivos>();
+  for (const a of arquivos) {
+    const formato = a.larguraMm ? `${a.larguraMm}x${a.alturaMm}` : '-';
+    // sugeridos juntam entre fontes (pág. que o PitStop não mediu, coberta pelo Preflight+);
+    // os sem sugestão ficam separados por fonte (a reserva do Preflight+ não se mistura)
+    const chave = a.sugestao ? `S:${a.sugestao.toLowerCase()}|${formato}` : `N:${a.fonte}|${formato}`;
+    const g = grupos.get(chave) ?? { chave, sugestao: a.sugestao, arquivos: [], paginas: 0, larguraMm: a.larguraMm, alturaMm: a.alturaMm };
+    g.arquivos.push(a);
+    g.paginas += a.paginas;
+    grupos.set(chave, g);
+  }
+  for (const g of grupos.values()) g.arquivos.sort((x, y) => primeiraPagina(x.nome) - primeiraPagina(y.nome) || x.nome.localeCompare(y.nome, 'pt-BR', { numeric: true }));
+  // sugeridos primeiro, na ordem em que apareceram
+  return [...grupos.values()].sort((x, y) => Number(!x.sugestao) - Number(!y.sugestao));
+}
+
+const MULTIPLO_4 = /múltiplo de 4/i;
+/**
+ * Avisos do grupo sem repetição ("3× Sangria…"). Em páginas soltas o PitStop avisa "1 página, não é
+ * múltiplo de 4" em cada arquivo — no grupo vale o total.
+ */
+export function avisosDoGrupo(g: GrupoArquivos): string[] {
+  const contagem = new Map<string, number>();
+  for (const a of g.arquivos) for (const x of new Set(a.avisos)) if (!(g.arquivos.length > 1 && MULTIPLO_4.test(x))) contagem.set(x, (contagem.get(x) ?? 0) + 1);
+  const avisos = [...contagem].map(([x, n]) => (n > 1 ? `${n}× ${x}` : x));
+  if (g.arquivos.length > 1 && g.sugestao && /miolo/i.test(g.sugestao) && g.paginas % 4) avisos.unshift(`Total de ${g.paginas} páginas não é múltiplo de 4`);
+  return avisos;
+}
+
+/** Arquivo que entrou no PitStop mas ainda não foi medido. */
+export interface PendentePitStop {
+  nome: string;
+  componente: string | null;
+  produto: string | null;
+  motivo: string;
+  /** relatório do Preflight+ que entrou no lugar; null = ficou de fora da soma */
+  cobertoPor: string | null;
+}
+
 export interface LeituraArquivo {
   pasta: string;
   arquivos: ArquivoMedido[];
+  pendentes: PendentePitStop[];
   erros: string[];
 }
 
@@ -102,7 +189,7 @@ export function aplicarMedicao(
       sangriaMm: sangrias.length ? Math.min(...sangrias) : null,
       frente: uniao(arquivos.map((a) => a.coresFrente)),
       verso: uniao(arquivos.map((a) => a.coresVerso)),
-      misto: coloridas > 0 && pb > 0 ? `${coloridas} páginas coloridas, ${pb} só preto` : null,
+      misto: coloridas > 0 && pb > 0 ? `${coloridas} páginas coloridas, ${pb} só preto${quaisSoPreto(arquivos)}` : null,
     };
   });
 
@@ -142,7 +229,13 @@ export function aplicarMedicao(
     const frente = ids(g.frente);
     const verso = ids(g.verso);
     if (frente.length || verso.length) Object.assign(patch, { coresFrenteIds: frente, coresVersoIds: verso });
-    if (g.misto && !atual.observacao?.includes(g.misto)) patch.observacao = [atual.observacao, `Arquivo: ${g.misto}`].filter(Boolean).join(' · ');
+    // a frase "Arquivo: …" de uma leitura anterior é trocada, não somada; o resto do texto fica
+    const semLeituraAnterior = (atual.observacao ?? '')
+      .split(' · ')
+      .filter((parte) => !/^Arquivo: \d+ páginas coloridas, \d+ só preto/.test(parte.trim()))
+      .join(' · ');
+    const observacao = [semLeituraAnterior, g.misto && `Arquivo: ${g.misto}`].filter(Boolean).join(' · ');
+    if (observacao !== (atual.observacao ?? '')) patch.observacao = observacao;
     const novo = { ...atual, ...patch };
     if (i >= 0) elements[i] = novo;
     else elements.push(novo);

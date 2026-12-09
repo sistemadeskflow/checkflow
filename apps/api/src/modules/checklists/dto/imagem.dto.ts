@@ -21,4 +21,9 @@ export class NovaImagemDto {
   @IsOptional()
   @IsUUID()
   alteracaoId?: string;
+
+  /** comprovante de uma aprovação do cliente */
+  @IsOptional()
+  @IsUUID()
+  aprovacaoId?: string;
 }

@@ -14,7 +14,8 @@ import EnderecoRede from "@/components/checklist/EnderecoRede";
 import HistoricoCorrecoes from "@/components/checklist/HistoricoCorrecoes";
 import ImagensChecklist from "@/components/checklist/ImagensChecklist";
 import AlteracoesDaOp from "@/components/alteracoes/AlteracoesDaOp";
-import ServicosOp from "@/components/checklist/ServicosOp";
+import AprovacaoCliente from "@/components/checklist/AprovacaoCliente";
+import ServicosRealizar from "@/components/checklist/ServicosRealizar";
 import MasterDataMultiSelect from "@/components/ui/MasterDataMultiSelect";
 import OrcadoJdf from "@/components/checklist/OrcadoJdf";
 import PreflightArquivo from "@/components/checklist/PreflightArquivo";
@@ -45,7 +46,20 @@ export default function ChecklistDetalhePage({
   const { data: checklist, isLoading, error } = useChecklist(id);
 
   return (
-    <AppShell title={checklist ? `OP ${checklist.referencia}` : "Checklist"}>
+    <AppShell
+      title={checklist ? `OP ${checklist.referencia}` : "Checklist"}
+      acoes={
+        checklist && (
+          <Link
+            href={`/linha-tempo?op=${encodeURIComponent(checklist.referencia)}&id=${checklist.id}`}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px]"
+            style={{ border: "1px solid var(--border)", color: "var(--text-2)" }}
+          >
+            <i className="ri-time-line" /> Linha do tempo
+          </Link>
+        )
+      }
+    >
       {isLoading && <p style={{ color: "var(--text-3)" }}>Carregando...</p>}
       {error && <p style={{ color: "var(--c-err)" }}>{error.message}</p>}
       {checklist && (
@@ -271,6 +285,7 @@ function Conteudo({
         </section>
 
         <aside className="space-y-3">
+          <AprovacaoCliente checklist={checklist} />
           {pendencias.length === 0 && (
             <div
               className="p-3 rounded-lg text-[12px]"
@@ -486,15 +501,8 @@ function OQueRealizar({ checklist }: { checklist: ChecklistDetalhe }) {
           </div>
         </div>
       ) : (
-        <div className="flex-1 min-w-0 flex items-center gap-2 flex-wrap">
-          <ServicosOp
-            ids={checklist.servicosIds}
-            vazio={
-              <span className="text-[12px]" style={{ color: "var(--text-3)" }}>
-                nada definido na recepção
-              </span>
-            }
-          />
+        <div className="flex-1 min-w-0 flex items-start gap-2 flex-wrap">
+          <ServicosRealizar checklist={checklist} />
           {pode && (
             <button
               type="button"

@@ -9,6 +9,25 @@ import { useSectors } from '@/lib/hooks';
 import { useAuth } from '@/lib/auth';
 import { api, ApiError } from '@/lib/api';
 
+/** O que cada setor faz com o cliente (só quem executa no setor). */
+const MARCA = {
+  avisaCliente: {
+    texto: 'Avisa o cliente',
+    icone: 'ri-phone-line',
+    dica: 'Mostra "Marcar como avisado" nos cards deste setor no quadro de conferência',
+  },
+  marcaServicos: {
+    texto: 'Marca serviços realizados',
+    icone: 'ri-checkbox-multiple-line',
+    dica: 'Quem executa neste setor tica, na página da OP, que a prova montada, o InSite… foram feitos',
+  },
+  registraAprovacao: {
+    texto: 'Registra aprovação do cliente',
+    icone: 'ri-shield-check-line',
+    dica: 'Quem executa neste setor pode registrar, na página da OP, que o cliente aprovou os arquivos',
+  },
+} as const;
+
 export default function SetoresPage() {
   const { user } = useAuth();
   const { data: sectors, isLoading } = useSectors();
@@ -27,6 +46,16 @@ export default function SetoresPage() {
       invalidar();
     },
     onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Erro ao criar setor'),
+  });
+
+  const aprovacaoMutation = useMutation({
+    mutationFn: ({ id, campo, valor }: { id: string; campo: keyof typeof MARCA; valor: boolean }) =>
+      api.patch(`/sectors/${id}`, { [campo]: valor }),
+    onSuccess: (_, { campo, valor }) => {
+      toast.success(`${MARCA[campo].texto}: ${valor ? 'sim' : 'não'}`);
+      invalidar();
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Erro ao salvar'),
   });
 
   const removeMutation = useMutation({
@@ -75,6 +104,25 @@ export default function SetoresPage() {
                   {sector.description ? `${sector.description} · ` : ''}
                   {sector._count?.users ?? 0} usuários
                 </div>
+              </div>
+              <div className="ml-auto mr-2 flex flex-col gap-1">
+                {(['avisaCliente', 'registraAprovacao', 'marcaServicos'] as const).map((campo) => (
+                  <label
+                    key={campo}
+                    className="flex items-center gap-2 text-[12px] cursor-pointer select-none"
+                    style={{ color: sector[campo] ? 'var(--c-success)' : 'var(--text-3)' }}
+                    title={MARCA[campo].dica}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={sector[campo]}
+                      disabled={aprovacaoMutation.isPending}
+                      onChange={(e) => aprovacaoMutation.mutate({ id: sector.id, campo, valor: e.target.checked })}
+                      data-testid={`${campo}-${sector.name}`}
+                    />
+                    <i className={MARCA[campo].icone} /> {MARCA[campo].texto}
+                  </label>
+                ))}
               </div>
               {user?.role === 'ADMIN' && (
                 <button

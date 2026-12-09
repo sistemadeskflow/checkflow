@@ -5,7 +5,8 @@ import { Role, StatusChecklist } from '@prisma/client';
 import { ChecklistsService } from './checklists.service';
 import { OrcadoService } from './orcado.service';
 import { ArquivoMedidoService } from './arquivo-medido.service';
-import { ConcluirRodadaDto, CorrigirChecklistDto, CreateChecklistDto, NotifyClientDto, ServicosDto } from './dto/checklist.dto';
+import { ServicosRealizadosService } from './servicos-realizados.service';
+import { ConcluirRodadaDto, CorrigirChecklistDto, CreateChecklistDto, NotifyClientDto, ServicoRealizadoDto, ServicosDto } from './dto/checklist.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -22,6 +23,7 @@ export class ChecklistsController {
     private readonly checklists: ChecklistsService,
     private readonly orcadoService: OrcadoService,
     private readonly arquivoMedidoService: ArquivoMedidoService,
+    private readonly servicosRealizados: ServicosRealizadosService,
   ) {}
 
   @SkipThrottle()
@@ -41,8 +43,9 @@ export class ChecklistsController {
 
   @SkipThrottle()
   @Get(':id')
-  detalhe(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthenticatedUser) {
-    return this.checklists.detalhe(id, user);
+  async detalhe(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthenticatedUser) {
+    const [checklist, podeMarcarServicos] = await Promise.all([this.checklists.detalhe(id, user), this.servicosRealizados.podeMarcar(user)]);
+    return { ...checklist, podeMarcarServicos };
   }
 
   @SkipThrottle()
@@ -59,6 +62,26 @@ export class ChecklistsController {
   @Put(':id/servicos')
   alterarServicos(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ServicosDto, @CurrentUser() user: AuthenticatedUser) {
     return this.checklists.alterarServicos(id, dto.servicosIds, user);
+  }
+
+  /** Marca um serviço do "O que realizar" como feito (quando e quem). */
+  @Post(':id/servicos/:servicoId/realizado')
+  marcarServico(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('servicoId', ParseUUIDPipe) servicoId: string,
+    @Body() dto: ServicoRealizadoDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.servicosRealizados.marcar(id, servicoId, dto.observacao, user);
+  }
+
+  @Delete(':id/servicos/:servicoId/realizado')
+  desmarcarServico(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('servicoId', ParseUUIDPipe) servicoId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.servicosRealizados.desmarcar(id, servicoId, user);
   }
 
   /** Corrige o checklist já concluído (preenchido errado). */

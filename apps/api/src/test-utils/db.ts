@@ -50,6 +50,8 @@ export async function cenarioFluxo() {
   const pre = await createSector(`Pré ${sufixo()}`);
   const pcp = await createSector(`PCP ${sufixo()}`);
   const com = await createSector(`Comercial ${sufixo()}`);
+  // como no banco real: Recepção e Pré falam com o cliente (avisam e registram a aprovação)
+  await prisma.sector.updateMany({ where: { id: { in: [rec.id, pre.id] } }, data: { registraAprovacao: true, avisaCliente: true, marcaServicos: true } });
   const cliente = await prisma.client.create({
     data: { name: `Cliente ${sufixo()}`, contacts: { create: [{ name: 'Fulano', phone: '48999990000', isPrimary: true }] } },
   });

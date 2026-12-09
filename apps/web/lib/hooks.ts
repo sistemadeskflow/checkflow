@@ -5,7 +5,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api';
 import { getSocket } from './socket';
 import type { OrcadoDaOp } from './orcado';
+import type { AprovacaoCliente, AprovacoesDaOp, MeioAprovacao, ResultadoAprovacao } from './aprovacao';
 import type { PreflightDaOp } from './preflight';
+import type { LinhaTempoOp, OpEncontrada } from './linha-tempo';
 import type {
   AcaoFluxo,
   Alteracao,
@@ -28,6 +30,7 @@ import type {
   NivelAcessoSetor,
   Notification,
   PendenciaResumo,
+  CanalAviso,
   Role,
   Sector,
   SetorRef,
@@ -48,6 +51,7 @@ export function useTempoReal(ativo: boolean) {
       queryClient.invalidateQueries({ queryKey: ['checklist', checklistId] });
       queryClient.invalidateQueries({ queryKey: ['pendencias'] });
       queryClient.invalidateQueries({ queryKey: ['alteracoes'] });
+      queryClient.invalidateQueries({ queryKey: ['linha-tempo', checklistId] });
     }
     function aoNotificar() {
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
@@ -114,7 +118,7 @@ function useAcaoChecklist<T>(caminho: (id: string) => string, corpo?: (v: T) => 
 export const useAssumir = () => useAcaoChecklist<object>((id) => `/checklists/${id}/assumir`);
 export const useLiberar = () => useAcaoChecklist<object>((id) => `/checklists/${id}/liberar`);
 export const useConcluirChecklist = () =>
-  useAcaoChecklist<{ respostas: { itemId: string; valor: string }[] }>((id) => `/checklists/${id}/concluir`, (v) => v);
+  useAcaoChecklist<{ respostas: { itemId: string; valor: string }[]; divergenciasOrcado?: string[]; destinoArquivoId?: string; destinoEstruturaId?: string }>((id) => `/checklists/${id}/concluir`, (v) => v);
 
 /** Muda o "o que realizar" da OP (quem abriu, Admin ou Gestor). */
 export function useAlterarServicos(checklistId: string) {
@@ -128,11 +132,30 @@ export function useAlterarServicos(checklistId: string) {
   });
 }
 
+/** Tica / desmarca um serviço do "O que realizar" como feito. */
+export function useServicoRealizado(checklistId: string) {
+  const queryClient = useQueryClient();
+  const atualizar = () => {
+    queryClient.invalidateQueries({ queryKey: ['checklists'] });
+    queryClient.invalidateQueries({ queryKey: ['checklist', checklistId] });
+  };
+  const marcar = useMutation({
+    mutationFn: ({ servicoId, observacao }: { servicoId: string; observacao?: string }) =>
+      api.post(`/checklists/${checklistId}/servicos/${servicoId}/realizado`, { observacao }),
+    onSettled: atualizar,
+  });
+  const desmarcar = useMutation({
+    mutationFn: (servicoId: string) => api.delete(`/checklists/${checklistId}/servicos/${servicoId}/realizado`),
+    onSettled: atualizar,
+  });
+  return { marcar, desmarcar };
+}
+
 /** Corrige o checklist já concluído (preenchido errado). */
 export function useCorrigirChecklist() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, ...dados }: { id: string; ficha: Record<string, unknown>; respostas: { itemId: string; valor: string }[]; motivo: string }) =>
+    mutationFn: ({ id, ...dados }: { id: string; ficha: Record<string, unknown>; respostas: { itemId: string; valor: string }[]; motivo: string; divergenciasOrcado?: string[] }) =>
       api.put<ChecklistDetalhe>(`/checklists/${id}/correcao`, dados),
     onSettled: (_d, _e, v) => {
       queryClient.invalidateQueries({ queryKey: ['checklists'] });
@@ -272,13 +295,20 @@ export function useMoverPendencia() {
   const queryClient = useQueryClient();
   const chave = ['pendencias', 'ativas'];
   return useMutation({
-    mutationFn: ({ pendencia, setor, comentario }: { pendencia: PendenciaResumo; setor: SetorRef; comentario?: string }) =>
-      api.post(`/pendencias/${pendencia.id}/mover`, { setorId: setor.id, comentario, versao: pendencia.atualizadaEm }),
-    onMutate: async ({ pendencia, setor }) => {
+    mutationFn: ({ pendencia, setor, comentario, avisarCliente }: { pendencia: PendenciaResumo; setor: SetorRef; comentario?: string; avisarCliente?: boolean }) =>
+      api.post(`/pendencias/${pendencia.id}/mover`, { setorId: setor.id, comentario, avisarCliente: avisarCliente || undefined, versao: pendencia.atualizadaEm }),
+    onMutate: async ({ pendencia, setor, avisarCliente }) => {
       await queryClient.cancelQueries({ queryKey: chave });
       const antes = queryClient.getQueryData<PendenciaResumo[]>(chave);
+      // mesma regra da API: marcado = aviso novo; saindo de "aguardando arquivo" = aviso acabou
+      const semAviso = { clienteAvisadoEm: null, clienteAvisadoPor: null, clienteAvisadoCanal: null, clienteAvisadoObs: null };
+      const aviso = avisarCliente
+        ? { avisarClienteDesde: new Date().toISOString(), ...semAviso }
+        : pendencia.status === 'AGUARDANDO_ARQUIVO'
+          ? { avisarClienteDesde: null, ...semAviso }
+          : {};
       queryClient.setQueryData<PendenciaResumo[]>(chave, (lista) =>
-        lista?.map((p) => (p.id === pendencia.id ? { ...p, setorAtual: setor, status: 'ABERTA' } : p)),
+        lista?.map((p) => (p.id === pendencia.id ? { ...p, setorAtual: setor, status: 'ABERTA', ...aviso } : p)),
       );
       return { antes };
     },
@@ -292,6 +322,74 @@ export function useMoverPendencia() {
   });
 }
 
+/** "Cliente avisado" na pendência (e desfazer) — barra verde no quadro. */
+export function useAvisoCliente() {
+  const queryClient = useQueryClient();
+  const atualizar = (checklistId: string) => {
+    queryClient.invalidateQueries({ queryKey: ['pendencias'] });
+    queryClient.invalidateQueries({ queryKey: ['checklist', checklistId] });
+  };
+  const marcar = useMutation({
+    mutationFn: ({ pendencia, ...dados }: { pendencia: PendenciaResumo; canal: CanalAviso; observacao?: string; aguardarArquivo?: boolean }) =>
+      api.post(`/pendencias/${pendencia.id}/cliente-avisado`, { ...dados, versao: pendencia.atualizadaEm }),
+    onSettled: (_d, _e, v) => atualizar(v.pendencia.checklistId),
+  });
+  const desfazer = useMutation({
+    mutationFn: (pendencia: PendenciaResumo) => api.post(`/pendencias/${pendencia.id}/cliente-avisado/desfazer`),
+    onSettled: (_d, _e, p) => atualizar(p.checklistId),
+  });
+  return { marcar, desfazer };
+}
+
+/** Setores que um setor alcança pelos fluxos (ele mesmo + destinos das ações). */
+export function useDestinosDoSetor(setorId: string | undefined) {
+  return useQuery({
+    queryKey: ['pendencias', 'destinos', setorId],
+    queryFn: () => api.get<SetorRef[]>(`/pendencias/destinos/${setorId}`),
+    enabled: !!setorId,
+  });
+}
+
+/** Separar arquivo (cliente) e estrutura (PCP/Comercial): setores possíveis e a ação. */
+export function useDestinosSeparar(pendenciaId: string | undefined) {
+  return useQuery({
+    queryKey: ['pendencias', pendenciaId, 'separar'],
+    queryFn: () => api.get<{ setorAtualId: string; setores: SetorRef[]; motivoArquivo: string; motivoEstrutura: string }>(`/pendencias/${pendenciaId}/separar`),
+    enabled: !!pendenciaId,
+  });
+}
+
+export function useSepararPendencia() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ pendencia, checklistId: _, ...dados }: { pendencia: { id: string; atualizadaEm: string }; checklistId: string; setorArquivoId: string; setorEstruturaId: string; avisarCliente: boolean; comentario?: string; motivoArquivo: string; motivoEstrutura: string }) =>
+      api.post<{ estruturaId: string; arquivoId: string }>(`/pendencias/${pendencia.id}/separar`, { ...dados, versao: pendencia.atualizadaEm }),
+    onSettled: (_d, _e, v) => {
+      queryClient.invalidateQueries({ queryKey: ['pendencias'] });
+      queryClient.invalidateQueries({ queryKey: ['checklist', v.checklistId] });
+    },
+  });
+}
+
+/** Recado para o card que está em outro setor, e o "ciente" de quem está com ele. */
+export function useRecados(pendenciaId: string, checklistId: string) {
+  const queryClient = useQueryClient();
+  const atualizar = () => {
+    queryClient.invalidateQueries({ queryKey: ['pendencias'] });
+    queryClient.invalidateQueries({ queryKey: ['checklist', checklistId] });
+  };
+  const enviar = useMutation({
+    mutationFn: (texto: string) => api.post(`/pendencias/${pendenciaId}/recados`, { texto }),
+    onSettled: atualizar,
+  });
+  const ciente = useMutation({
+    mutationFn: ({ recadoId, resposta }: { recadoId: string; resposta?: string }) =>
+      api.post(`/pendencias/${pendenciaId}/recados/${recadoId}/ciente`, { resposta }),
+    onSettled: atualizar,
+  });
+  return { enviar, ciente };
+}
+
 // ─── Modelos e fluxo ───────────────────────────────────────────────────────────
 
 export function useModelos(apenasAtivos = false) {
@@ -303,6 +401,8 @@ export type ModeloEnvio = {
   descricao?: string;
   setorPreenchimentoId: string;
   setorPendenciaId: string;
+  setorArquivoId?: string | null;
+  setorEstruturaId?: string | null;
   ativo?: boolean;
   itens: { rotulo: string; tipo: Modelo['versaoAtual']['itens'][number]['tipo']; secao?: string; ordem: number }[];
 };
@@ -475,10 +575,44 @@ export function useImagens(checklistId: string, alteracaoId?: string) {
   });
 }
 
+/** Aprovação do cliente: histórico, situação, registrar e desfazer. */
+export function useAprovacoes(checklistId: string) {
+  return useQuery({
+    queryKey: ['checklist', checklistId, 'aprovacoes'],
+    queryFn: () => api.get<AprovacoesDaOp>(`/checklists/${checklistId}/aprovacoes`),
+  });
+}
+
+export function useAprovacaoCliente(checklistId: string) {
+  const queryClient = useQueryClient();
+  const atualizar = () => {
+    queryClient.invalidateQueries({ queryKey: ['checklist', checklistId] });
+    queryClient.invalidateQueries({ queryKey: ['checklists'] });
+    queryClient.invalidateQueries({ queryKey: ['pendencias'] });
+  };
+  const registrar = useMutation({
+    mutationFn: (dados: {
+      resultado: ResultadoAprovacao;
+      meio: MeioAprovacao;
+      aprovadoEm?: string;
+      aprovadorContatoId?: string;
+      aprovadorNome?: string;
+      revisao?: number;
+      observacao?: string;
+    }) => api.post<AprovacaoCliente & { pendenciasEncerradas: number }>(`/checklists/${checklistId}/aprovacoes`, dados),
+    onSettled: atualizar,
+  });
+  const desfazer = useMutation({
+    mutationFn: ({ id, motivo }: { id: string; motivo: string }) => api.post(`/checklists/${checklistId}/aprovacoes/${id}/desfazer`, { motivo }),
+    onSettled: atualizar,
+  });
+  return { registrar, desfazer };
+}
+
 export function useAdicionarImagem(checklistId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (dados: { base64: string; legenda?: string; elemento?: string; alteracaoId?: string }) => api.post<ImagemChecklist>(`/checklists/${checklistId}/imagens`, dados),
+    mutationFn: (dados: { base64: string; legenda?: string; elemento?: string; alteracaoId?: string; aprovacaoId?: string }) => api.post<ImagemChecklist>(`/checklists/${checklistId}/imagens`, dados),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['checklist', checklistId, 'imagens'] }),
   });
 }
@@ -587,4 +721,23 @@ export function useAcaoAlteracao() {
     }),
     cancelar: useMutation({ mutationFn: ({ id, motivo }: { id: string; motivo: string }) => api.post<Alteracao>(`/alteracoes/${id}/cancelar`, { motivo }), ...depois }),
   };
+}
+
+// ─── Linha do tempo da OP ───────────────────────────────────────────────────
+
+export function useBuscaLinhaTempo(op: string) {
+  const termo = op.trim();
+  return useQuery({
+    queryKey: ['linha-tempo', 'busca', termo],
+    queryFn: () => api.get<OpEncontrada[]>(`/linha-tempo?op=${encodeURIComponent(termo)}`),
+    enabled: termo.length >= 2,
+  });
+}
+
+export function useLinhaTempo(id: string | null) {
+  return useQuery({
+    queryKey: ['linha-tempo', id],
+    queryFn: () => api.get<LinhaTempoOp>(`/linha-tempo/${id}`),
+    enabled: !!id,
+  });
 }

@@ -69,6 +69,24 @@ export class ConcluirRodadaDto {
   @ValidateNested({ each: true })
   @Type(() => RespostaDto)
   respostas: RespostaDto[];
+
+  @ApiPropertyOptional({ type: [String], description: 'Divergências do orçado (JDF) × ficha vistas no preenchimento, ex. "Total de páginas: orçado 40 × ficha 44" — viram problema de estrutura' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @MaxLength(500, { each: true })
+  divergenciasOrcado?: string[];
+
+  @ApiPropertyOptional({ description: 'Arquivo E estrutura com problema: setor que recebe a parte do arquivo (padrão: conferência do modelo)' })
+  @IsOptional()
+  @IsUUID()
+  destinoArquivoId?: string;
+
+  @ApiPropertyOptional({ description: 'Arquivo E estrutura com problema: setor que recebe a parte da estrutura (padrão: conferência do modelo)' })
+  @IsOptional()
+  @IsUUID()
+  destinoEstruturaId?: string;
 }
 
 export class NotifyClientDto {
@@ -110,4 +128,20 @@ export class CorrigirChecklistDto {
   @MinLength(3, { message: 'Informe o motivo da correção' })
   @MaxLength(1000)
   motivo: string;
+
+  @ApiPropertyOptional({ type: [String], description: 'Divergências do orçado (JDF) × ficha vistas no preenchimento, ex. "Total de páginas: orçado 40 × ficha 44" — viram problema de estrutura' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @MaxLength(500, { each: true })
+  divergenciasOrcado?: string[];
+}
+/** Serviço do "O que realizar" marcado como feito. */
+export class ServicoRealizadoDto {
+  @ApiPropertyOptional({ example: 'Prova enviada pelo motoboy' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  observacao?: string;
 }

@@ -9,6 +9,8 @@ import { CreateModeloDto, ModeloItemDto, UpdateModeloDto } from './dto/modelo.dt
 const INCLUDE_SETORES = {
   setorPreenchimento: { select: { id: true, name: true } },
   setorPendencia: { select: { id: true, name: true } },
+  setorArquivo: { select: { id: true, name: true } },
+  setorEstrutura: { select: { id: true, name: true } },
 } as const;
 
 @Injectable()
@@ -56,6 +58,8 @@ export class ModelosService {
           descricao: dto.descricao,
           setorPreenchimentoId: dto.setorPreenchimentoId,
           setorPendenciaId: dto.setorPendenciaId,
+          setorArquivoId: dto.setorArquivoId || null,
+          setorEstruturaId: dto.setorEstruturaId || null,
           versoes: { create: { numero: 1, itens: { create: ModelosService.dadosItens(dto.itens) } } },
         },
       });

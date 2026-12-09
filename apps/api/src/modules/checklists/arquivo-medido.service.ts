@@ -4,7 +4,7 @@ import * as path from 'path';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { montarPastaTrabalho } from './dominio/pasta-trabalho';
 import { resolverPastaReal } from './dominio/pasta-real';
-import { lerPitStop, lerPreflight, nomeDoRelatorio, type ArquivoMedido } from './dominio/arquivo-medido';
+import { cobrirPendentes, completarPaginasPb, lerPitStop, lerPreflight, nomeDoRelatorio, type ArquivoMedido } from './dominio/arquivo-medido';
 import { lerRelatorioPitStop, lerResultadosPreflight, ordenarOcorrencias, type OcorrenciaPreflight } from './dominio/preflight';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
@@ -93,8 +93,11 @@ export class ArquivoMedidoService {
       vistos.add(a.sugestao);
       return a;
     });
-    const arquivos: ArquivoMedido[] = [...pitstop.arquivos, ...reserva];
-    return { pasta, arquivos, erros: [...pitstop.erros, ...preflight.erros] };
+    // arquivo que o PitStop ainda não mediu não pode sumir da soma: uma cópia da medida do
+    // Preflight+ das mesmas páginas entra no lugar dele; a reserva segue com tudo que o Prinergy mediu
+    const cobertura = cobrirPendentes(pitstop.pendentes, reserva);
+    const arquivos: ArquivoMedido[] = [...completarPaginasPb(pitstop.arquivos, preflight.arquivos), ...cobertura.substitutos, ...reserva];
+    return { pasta, arquivos, pendentes: cobertura.pendentes, erros: [...pitstop.erros, ...preflight.erros] };
   }
 
   // ─── Box "Preflight do arquivo" ──────────────────────────────────────────────

@@ -41,13 +41,16 @@ model User {
   notifications         Notification[]
   auditLogs             AuditLog[]
   checklistsCriados     Checklist[]
-  rodadasConcluidas     Rodada[]          @relation("RodadaConcluidaPor")
-  rodadasAssumidas      Rodada[]          @relation("RodadaResponsavel")
+  rodadasConcluidas     Rodada[]           @relation("RodadaConcluidaPor")
+  rodadasAssumidas      Rodada[]           @relation("RodadaResponsavel")
   tramitacoes           Tramitacao[]
   imagensEnviadas       ImagemChecklist[]
-  alteracoesRegistradas AlteracaoOp[]     @relation("AlteracaoRegistradaPor")
-  alteracoesAssumidas   AlteracaoOp[]     @relation("AlteracaoResponsavel")
-  alteracoesConcluidas  AlteracaoOp[]     @relation("AlteracaoConcluidaPor")
+  alteracoesRegistradas AlteracaoOp[]      @relation("AlteracaoRegistradaPor")
+  alteracoesAssumidas   AlteracaoOp[]      @relation("AlteracaoResponsavel")
+  alteracoesConcluidas  AlteracaoOp[]      @relation("AlteracaoConcluidaPor")
+  aprovacoesRegistradas AprovacaoCliente[]
+  recadosEnviados       RecadoPendencia[]
+  servicosRealizados    ServicoRealizado[]
 
   @@map("users")
 }
@@ -108,46 +111,56 @@ model MessageTemplate {
 
 /// Configuração única por instalação (id fixo = 1): conta SMTP do "Avisar cliente".
 model AppSettings {
-  id                   Int     @id @default(1)
-  smtpHost             String?
-  smtpPort             Int?
-  smtpSecure           Boolean @default(false)
-  smtpUser             String?
-  smtpPass             String?
-  smtpFrom             String?
+  id                      Int     @id @default(1)
+  smtpHost                String?
+  smtpPort                Int?
+  smtpSecure              Boolean @default(false)
+  smtpUser                String?
+  smtpPass                String?
+  smtpFrom                String?
   /// pasta onde o Metrics grava os JDF (`M3Job{OP}.jdf`); vazio = JDF_DIR do .env ou o padrão
-  jdfDir               String?
+  jdfDir                  String?
   /// quadro de alterações: alteração aguardando há mais que isso fica vermelha
-  alertaAlteracaoHoras Int     @default(3)
+  alertaAlteracaoHoras    Int     @default(3)
   /// quadro de alterações: concluídas somem depois desses dias (continuam no histórico)
-  diasConcluidasAlteracao Int  @default(7)
+  diasConcluidasAlteracao Int     @default(7)
   /// pasta-base dos trabalhos: a recepção monta o endereço da OP com ela (`{op}` = nº da OP;
   /// sem `{op}`, o nº vai no fim). Ex.: \\serverprinergy\AraxiVolume_SERVERPRINERGY_R\Jobs
-  pastaTrabalhos       String?
+  pastaTrabalhos          String?
   /// pasta das alterações do cliente (`{op}`, `{rev}`); vazio = pasta da OP + `\REVn`
-  pastaAlteracoes      String?
+  pastaAlteracoes         String?
 
   @@map("app_settings")
 }
 
 model Sector {
-  id          String   @id @default(uuid())
-  name        String   @unique
-  description String?
-  order       Int      @default(0)
-  createdAt   DateTime @default(now())
+  id                String   @id @default(uuid())
+  name              String   @unique
+  description       String?
+  order             Int      @default(0)
+  /// quem executa neste setor pode registrar a aprovação do cliente
+  registraAprovacao Boolean  @default(false)
+  /// setor que fala com o cliente: só nele aparece "Marcar como avisado" no quadro
+  avisaCliente      Boolean  @default(false)
+  /// quem executa neste setor marca os serviços da OP como realizados (prova montada, InSite…)
+  marcaServicos     Boolean  @default(false)
+  createdAt         DateTime @default(now())
 
   users   User[]
   acessos AcessoSetor[]
 
-  modelosPreenchimento Modelo[]     @relation("ModeloSetorPreenchimento")
-  modelosPendencia     Modelo[]     @relation("ModeloSetorPendencia")
+  modelosPreenchimento Modelo[]          @relation("ModeloSetorPreenchimento")
+  modelosPendencia     Modelo[]          @relation("ModeloSetorPendencia")
+  modelosArquivo       Modelo[]          @relation("ModeloSetorArquivo")
+  modelosEstrutura     Modelo[]          @relation("ModeloSetorEstrutura")
   rodadas              Rodada[]
   pendenciasNoSetor    Pendencia[]
-  acoesOrigem          AcaoFluxo[]  @relation("AcaoSetorOrigem")
-  acoesDestino         AcaoFluxo[]  @relation("AcaoSetorDestino")
-  tramitacoesDe        Tramitacao[] @relation("TramitacaoSetorDe")
-  tramitacoesPara      Tramitacao[] @relation("TramitacaoSetorPara")
+  acoesOrigem          AcaoFluxo[]       @relation("AcaoSetorOrigem")
+  acoesDestino         AcaoFluxo[]       @relation("AcaoSetorDestino")
+  tramitacoesDe        Tramitacao[]      @relation("TramitacaoSetorDe")
+  tramitacoesPara      Tramitacao[]      @relation("TramitacaoSetorPara")
+  recadosDe            RecadoPendencia[] @relation("RecadoSetorDe")
+  recadosPara          RecadoPendencia[] @relation("RecadoSetorPara")
 
   @@map("sectors")
 }
@@ -217,11 +230,17 @@ model Modelo {
   descricao            String?
   setorPreenchimentoId String
   setorPendenciaId     String
+  /// pendência separada: para onde vai a parte do arquivo (ex.: Recepção, que fala com o cliente)
+  /// e a da estrutura (ex.: Comercial/PCP). Vazio = quem conclui escolhe.
+  setorArquivoId       String?
+  setorEstruturaId     String?
   ativo                Boolean  @default(true)
   createdAt            DateTime @default(now())
 
   setorPreenchimento Sector         @relation("ModeloSetorPreenchimento", fields: [setorPreenchimentoId], references: [id])
   setorPendencia     Sector         @relation("ModeloSetorPendencia", fields: [setorPendenciaId], references: [id])
+  setorArquivo       Sector?        @relation("ModeloSetorArquivo", fields: [setorArquivoId], references: [id], onDelete: SetNull)
+  setorEstrutura     Sector?        @relation("ModeloSetorEstrutura", fields: [setorEstruturaId], references: [id], onDelete: SetNull)
   versoes            ModeloVersao[]
 
   @@map("modelos")
@@ -300,17 +319,20 @@ model Checklist {
   preflightArquivo    Json?
   preflightLidoEm     DateTime?
 
-  client        Client              @relation(fields: [clientId], references: [id])
-  versao        ModeloVersao        @relation(fields: [versaoId], references: [id])
-  criadoPor     User                @relation(fields: [criadoPorId], references: [id])
-  orcados       ValorOrcado[]
-  rodadas       Rodada[]
-  pendencias    Pendencia[]
-  notifications Notification[]
-  ficha         FichaTecnica?
-  imagens       ImagemChecklist[]
-  alteracoes    AlteracaoOp[]
-  correcoes     CorrecaoChecklist[]
+  client             Client              @relation(fields: [clientId], references: [id])
+  versao             ModeloVersao        @relation(fields: [versaoId], references: [id])
+  criadoPor          User                @relation(fields: [criadoPorId], references: [id])
+  orcados            ValorOrcado[]
+  rodadas            Rodada[]
+  pendencias         Pendencia[]
+  notifications      Notification[]
+  ficha              FichaTecnica?
+  imagens            ImagemChecklist[]
+  alteracoes         AlteracaoOp[]
+  correcoes          CorrecaoChecklist[]
+  aprovacoes         AprovacaoCliente[]
+  recados            RecadoPendencia[]
+  servicosRealizados ServicoRealizado[]
 
   @@index([status])
   @@index([referencia])
@@ -320,21 +342,24 @@ model Checklist {
 /// Print colado na OP (ex.: tela do verniz localizado ou do hot stamping) para os outros
 /// setores verem. Fica no banco — vai junto no backup e some com a OP.
 model ImagemChecklist {
-  id           String       @id @default(uuid())
+  id           String            @id @default(uuid())
   checklistId  String
-  checklist    Checklist    @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  checklist    Checklist         @relation(fields: [checklistId], references: [id], onDelete: Cascade)
   /// nome do elemento da ficha (Capa, Miolo…); `null` = da OP em geral
   elemento     String?
-  legenda      String       @default("")
+  legenda      String            @default("")
   mime         String
   tamanho      Int
   dados        Bytes
   enviadaPorId String
-  enviadaPor   User         @relation(fields: [enviadaPorId], references: [id])
+  enviadaPor   User              @relation(fields: [enviadaPorId], references: [id])
   /// print de uma alteração do cliente (REVn); null = da OP em geral
   alteracaoId  String?
-  alteracao    AlteracaoOp? @relation(fields: [alteracaoId], references: [id], onDelete: Cascade)
-  criadaEm     DateTime     @default(now())
+  alteracao    AlteracaoOp?      @relation(fields: [alteracaoId], references: [id], onDelete: Cascade)
+  /// comprovante de uma aprovação do cliente (print do e-mail/InSite, foto da prova assinada)
+  aprovacaoId  String?
+  aprovacao    AprovacaoCliente? @relation(fields: [aprovacaoId], references: [id], onDelete: Cascade)
+  criadaEm     DateTime          @default(now())
 
   @@index([checklistId])
   @@map("imagens_checklist")
@@ -358,19 +383,21 @@ model ValorOrcado {
 /// Cada preenchimento do checklist. Revisão pedida ou arquivo novo = rodada nova; as
 /// anteriores ficam como histórico.
 model Rodada {
-  id             String    @id @default(uuid())
-  checklistId    String
-  numero         Int
-  setorId        String
-  motivo         String?
-  iniciadaEm     DateTime  @default(now())
-  concluidaEm    DateTime?
-  concluidaPorId String?
+  id                 String    @id @default(uuid())
+  checklistId        String
+  numero             Int
+  setorId            String
+  motivo             String?
+  iniciadaEm         DateTime  @default(now())
+  concluidaEm        DateTime?
+  concluidaPorId     String?
   /// operador que assumiu o preenchimento na fila (null = disponível)
-  responsavelId  String?
-  assumidaEm     DateTime?
+  responsavelId      String?
+  assumidaEm         DateTime?
   /// cópia da ficha técnica no momento da conclusão (histórico por rodada)
-  fichaSnapshot  Json?
+  fichaSnapshot      Json?
+  /// o que divergiu do orçado (JDF do Metrics) × ficha na conclusão — vira problema de estrutura
+  divergenciasOrcado String[]  @default([])
 
   checklist    Checklist   @relation(fields: [checklistId], references: [id], onDelete: Cascade)
   setor        Sector      @relation(fields: [setorId], references: [id])
@@ -428,6 +455,15 @@ model Resposta {
 
 // ─── Pendências e fluxo entre setores ───────────────────────────────────────────
 
+/// Como o cliente foi avisado do problema (fora do sistema)
+enum CanalAviso {
+  EMAIL
+  TELEFONE
+  WHATSAPP
+  PESSOALMENTE
+  OUTRO
+}
+
 enum StatusPendencia {
   /// com o setor atual, esperando uma decisão
   ABERTA
@@ -465,18 +501,38 @@ model Pendencia {
   setorAtualId   String
   status         StatusPendencia @default(ABERTA)
   motivo         String
+  /// GERAL = um motivo só; ARQUIVO/ESTRUTURA = separada (arquivo com o cliente, estrutura com
+  /// PCP/Comercial) — cada parte anda sozinha no quadro
+  parte          PartePendencia  @default(GERAL)
   abertaEm       DateTime        @default(now())
   atualizadaEm   DateTime        @updatedAt
   encerradaEm    DateTime?
 
-  checklist    Checklist    @relation(fields: [checklistId], references: [id], onDelete: Cascade)
-  rodadaOrigem Rodada       @relation(fields: [rodadaOrigemId], references: [id])
-  setorAtual   Sector       @relation(fields: [setorAtualId], references: [id])
+  /// Aviso ao cliente: desde quando há problema a avisar (null = conferência interna, nada a
+  /// avisar). Cada problema novo (rodada com problema, repasse marcado) recomeça a contagem.
+  avisarClienteDesde  DateTime?
+  /// quem/quando/como avisou o problema atual (null = ainda não avisado); histórico na tramitação
+  clienteAvisadoEm    DateTime?
+  clienteAvisadoPor   String?
+  clienteAvisadoCanal CanalAviso?
+  clienteAvisadoObs   String?
+
+  checklist    Checklist         @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  rodadaOrigem Rodada            @relation(fields: [rodadaOrigemId], references: [id])
+  setorAtual   Sector            @relation(fields: [setorAtualId], references: [id])
   tramitacoes  Tramitacao[]
+  recados      RecadoPendencia[]
 
   @@index([setorAtualId, status])
   @@index([checklistId])
   @@map("pendencias")
+}
+
+/// De que trata a pendência quando a conferência achou problema de arquivo E de estrutura.
+enum PartePendencia {
+  GERAL
+  ARQUIVO
+  ESTRUTURA
 }
 
 /// Ação disponível numa pendência: aparece para quem executa no `setorOrigem` quando a
@@ -736,4 +792,107 @@ model ItemAlteracao {
 
   @@index([alteracaoId])
   @@map("itens_alteracao")
+}
+
+// ─── Aprovação do cliente (substitui a ficha técnica impressa assinada) ───────────
+
+enum ResultadoAprovacao {
+  APROVADO
+  /// aprovado com observação (ex.: "pode seguir, mas acerte a cor da capa na impressão")
+  APROVADO_RESSALVA
+  /// pediu alteração — segue com o registro de uma REV
+  REPROVADO
+}
+
+enum MeioAprovacao {
+  INSITE
+  PROVA_COR
+  PROVA_MONTADA
+  PROTOTIPO
+  EMAIL
+  WHATSAPP
+  TELEFONE
+  PESSOALMENTE
+  OUTRO
+}
+
+/// Registro de que o cliente aprovou (ou não) os arquivos — com hora, meio, quem aprovou e de
+/// qual versão (0 = arquivo original, n = REV n). Nunca é apagado: um engano se desfaz com motivo.
+/// Uma REV nova depois da aprovação pede aprovação de novo (a anterior fica no histórico).
+model AprovacaoCliente {
+  id                 String             @id @default(uuid())
+  checklistId        String
+  checklist          Checklist          @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  resultado          ResultadoAprovacao
+  meio               MeioAprovacao
+  /// quando o cliente aprovou (pode ser registrado depois)
+  aprovadoEm         DateTime
+  /// quem aprovou no cliente (nome do contato cadastrado ou digitado)
+  aprovadorNome      String
+  /// contato do cadastro do cliente, quando escolhido
+  aprovadorContatoId String?
+  /// versão aprovada: 0 = arquivo original, n = REV n
+  revisao            Int                @default(0)
+  observacao         String?
+  registradoPorId    String
+  registradoPor      User               @relation(fields: [registradoPorId], references: [id])
+  registradoEm       DateTime           @default(now())
+  desfeitaEm         DateTime?
+  desfeitaPorNome    String?
+  motivoDesfeita     String?
+
+  imagens ImagemChecklist[]
+
+  @@index([checklistId])
+  @@map("aprovacoes_cliente")
+}
+
+/// Recado de um setor para o card (pendência) que está em outro — sem mover a pendência.
+/// Ex.: o Comercial, revendo o orçamento, pede à Recepção que siga com as provas. O card de
+/// destino fica destacado até alguém do setor registrar "ciente" (com resposta opcional).
+model RecadoPendencia {
+  id          String    @id @default(uuid())
+  checklistId String
+  pendenciaId String
+  setorDeId   String?
+  /// setor em que o card estava quando o recado foi enviado
+  setorParaId String
+  texto       String
+  autorId     String?
+  autorNome   String
+  criadoEm    DateTime  @default(now())
+  cienteEm    DateTime?
+  cienteNome  String?
+  resposta    String?
+
+  checklist Checklist @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  pendencia Pendencia @relation(fields: [pendenciaId], references: [id], onDelete: Cascade)
+  setorDe   Sector?   @relation("RecadoSetorDe", fields: [setorDeId], references: [id], onDelete: SetNull)
+  setorPara Sector    @relation("RecadoSetorPara", fields: [setorParaId], references: [id])
+  autor     User?     @relation(fields: [autorId], references: [id], onDelete: SetNull)
+
+  @@index([pendenciaId, cienteEm])
+  @@index([checklistId])
+  @@map("recados_pendencia")
+}
+
+/// Serviço de "O que realizar" (prova montada, InSite…) marcado como feito: quando e quem.
+/// Desmarcar apaga a marca (fica na auditoria).
+model ServicoRealizado {
+  id           String   @id @default(uuid())
+  checklistId  String
+  /// item do Banco Mestre (SERVICO)
+  servicoId    String
+  /// nome no momento — sobrevive a renomear/apagar o item
+  servicoNome  String
+  feitoEm      DateTime @default(now())
+  feitoPorId   String?
+  feitoPorNome String
+  observacao   String?
+
+  checklist Checklist @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  feitoPor  User?     @relation(fields: [feitoPorId], references: [id], onDelete: SetNull)
+
+  @@unique([checklistId, servicoId])
+  @@map("servicos_realizados")
 }

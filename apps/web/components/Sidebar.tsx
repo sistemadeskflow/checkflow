@@ -22,6 +22,7 @@ const NAV_ITEMS: NavEntry[] = [
   { kind: 'link', href: '/alteracoes', label: 'Alterações do cliente', icon: 'ri-file-edit-line' },
   { kind: 'link', href: '/pendencias', label: 'Conferência por setor', icon: 'ri-layout-column-line' },
   { kind: 'link', href: '/checklists', label: 'Todas as OPs', icon: 'ri-briefcase-line' },
+  { kind: 'link', href: '/linha-tempo', label: 'Linha do tempo da OP', icon: 'ri-time-line' },
   { kind: 'section', label: 'Configurações' },
   { kind: 'link', href: '/configuracoes/clientes', label: 'Clientes', icon: 'ri-contacts-line' },
   { kind: 'link', href: '/configuracoes/checklists', label: 'Checklists', icon: 'ri-clipboard-line', roles: GESTAO },

@@ -26,6 +26,7 @@ const SEM_DADOS = {
   criadaEm: true,
   enviadaPor: { select: { id: true, name: true } },
   alteracao: { select: { id: true, numero: true } },
+  aprovacaoId: true,
 } as const;
 
 /**
@@ -44,7 +45,7 @@ export class ImagensService {
   /** Todas as da OP; com `alteracaoId`, só as daquela alteração. */
   async listar(checklistId: string, alteracaoId?: string) {
     await this.garantirChecklist(checklistId);
-    return this.prisma.imagemChecklist.findMany({ where: { checklistId, ...(alteracaoId ? { alteracaoId } : {}) }, select: SEM_DADOS, orderBy: { criadaEm: 'asc' } });
+    return this.prisma.imagemChecklist.findMany({ where: { checklistId, ...(alteracaoId ? { alteracaoId } : { aprovacaoId: null }) }, select: SEM_DADOS, orderBy: { criadaEm: 'asc' } });
   }
 
   async arquivo(checklistId: string, imagemId: string) {
@@ -64,6 +65,10 @@ export class ImagensService {
       const alteracao = await this.prisma.alteracaoOp.findFirst({ where: { id: dto.alteracaoId, checklistId }, select: { id: true } });
       if (!alteracao) throw new BadRequestException('Alteração não pertence a esta OP');
     }
+    if (dto.aprovacaoId) {
+      const aprovacao = await this.prisma.aprovacaoCliente.findFirst({ where: { id: dto.aprovacaoId, checklistId }, select: { id: true } });
+      if (!aprovacao) throw new BadRequestException('Aprovação não pertence a esta OP');
+    }
 
     const imagem = await this.prisma.imagemChecklist.create({
       data: {
@@ -74,6 +79,7 @@ export class ImagensService {
         tamanho: dados.length,
         dados,
         alteracaoId: dto.alteracaoId ?? null,
+        aprovacaoId: dto.aprovacaoId ?? null,
         enviadaPorId: user.id,
       },
       select: SEM_DADOS,

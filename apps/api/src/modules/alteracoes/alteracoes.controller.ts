@@ -7,9 +7,12 @@ import {
   Post,
   Put,
   Query,
+  Req,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
+import type { Request } from 'express';
+import { PastaRevisaoService } from './pasta-revisao.service';
 import { SkipThrottle } from '@nestjs/throttler';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -17,10 +20,12 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 import { AlteracoesService } from './alteracoes.service';
 import {
+  ApagarArquivosRevisaoDto,
   CancelarAlteracaoDto,
   ConcluirAlteracaoDto,
   CreateAlteracaoDto,
   FiltroHistoricoDto,
+  PastaRevisaoDto,
   ProgressoAlteracaoDto,
 } from './dto/alteracao.dto';
 
@@ -29,7 +34,10 @@ import {
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller()
 export class AlteracoesController {
-  constructor(private readonly alteracoes: AlteracoesService) {}
+  constructor(
+    private readonly alteracoes: AlteracoesService,
+    private readonly pastaRevisao: PastaRevisaoService,
+  ) {}
 
   @SkipThrottle()
   @Get('alteracoes/quadro')
@@ -53,6 +61,28 @@ export class AlteracoesController {
   @Get('alteracoes/:id')
   detalhe(@Param('id', ParseUUIDPipe) id: string) {
     return this.alteracoes.detalhe(id);
+  }
+
+  /** Cria a pasta da revisão (REV1, "alteracao 07-12-26") dentro da pasta das alterações da OP. */
+  @Post('checklists/:id/alteracoes/pasta')
+  criarPasta(@Param('id', ParseUUIDPipe) id: string, @Body() dto: PastaRevisaoDto) {
+    return this.pastaRevisao.criar(id, dto.nome);
+  }
+
+  /**
+   * Envia arquivos (multipart, campo livre) para a pasta da revisão `?nome=REV1` — só para o
+   * disco, nada no banco. Sem limite de corpo do Nest: o busboy grava em fluxo, até 4 GB/arquivo.
+   */
+  @Post('checklists/:id/alteracoes/arquivos')
+  @ApiConsumes('multipart/form-data')
+  enviarArquivos(@Param('id', ParseUUIDPipe) id: string, @Query() dto: PastaRevisaoDto, @Req() req: Request) {
+    return this.pastaRevisao.enviar(id, dto.nome, req);
+  }
+
+  /** Apaga arquivos enviados por engano da pasta da revisão (só arquivos, pelo nome exato). */
+  @Post('checklists/:id/alteracoes/arquivos/apagar')
+  apagarArquivos(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ApagarArquivosRevisaoDto) {
+    return this.pastaRevisao.apagar(id, dto.nome, dto.arquivos);
   }
 
   @Post('alteracoes')
