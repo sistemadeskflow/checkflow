@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { toast } from 'sonner';
-import { useNotifyClient, useMessageTemplates } from '@/lib/hooks';
+import { useNotifyClient, useMessageTemplates, usePermissaoSetor } from '@/lib/hooks';
 import { ApiError } from '@/lib/api';
 import { renderTemplate, DEFAULT_TEMPLATE_PROBLEMA, DEFAULT_TEMPLATE_SITUACAO } from '@/lib/messageTemplates';
 import type { ClientContact } from '@/lib/types';
@@ -189,9 +189,13 @@ function NotifyClientPanel({ checklistId, op, client, templateType, situacao, se
 
 /** Botão que expande o compositor inline — usado na pendência (aviso de problema). */
 export default function NotifyClientButtons(props: Omit<PanelProps, 'templateType'>) {
+  const podeAvisar = usePermissaoSetor('avisaCliente');
   const [open, setOpen] = useState(false);
   const available = (props.sections ?? []).filter((s) => s.text.trim());
   if (props.sections && available.length === 0) return null;
+
+  // só quem executa em setor que fala com o cliente (Configurações › Setores)
+  if (!podeAvisar) return null;
 
   if (!open) {
     return (

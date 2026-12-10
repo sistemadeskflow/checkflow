@@ -90,10 +90,19 @@ export class ChecklistsController {
     return this.checklists.corrigir(id, dto, user);
   }
 
+  /** Quem está usando a OP — mostrado antes de excluir. */
+  @SkipThrottle()
+  @Roles(Role.ADMIN, Role.GESTOR)
+  @Get(':id/em-uso')
+  emUso(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.checklists.emUso(id, user);
+  }
+
+  /** Em uso por outra pessoa: 409, a não ser com `?confirmar=1` (ciente de que interrompe). */
   @Roles(Role.ADMIN, Role.GESTOR)
   @Delete(':id')
-  excluir(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthenticatedUser) {
-    return this.checklists.excluir(id, user);
+  excluir(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthenticatedUser, @Query('confirmar') confirmar?: string) {
+    return this.checklists.excluir(id, user, confirmar === '1');
   }
 
   @SkipThrottle()

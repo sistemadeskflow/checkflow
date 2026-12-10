@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { ApiError } from '@/lib/api';
-import { useAcoesPendencia, useExecutarAcao } from '@/lib/hooks';
+import { useAcoesPendencia, useExecutarAcao, useMeusSetores } from '@/lib/hooks';
 import { COR_ACAO, STATUS_PENDENCIA, dataHora, tempoDesde } from '@/lib/rotulos';
 
 /** Faixa da parte quando a pendência foi separada (arquivo × estrutura). */
@@ -18,6 +18,7 @@ import type { AcaoFluxo, ChecklistDetalhe, PendenciaDetalhe } from '@/lib/types'
 import NotifyClientButtons from '@/components/NotifyClientButtons';
 import SepararPendencia from './SepararPendencia';
 import RecadosCard from './RecadosCard';
+import TransferirPendencia from './TransferirPendencia';
 import Modal from '@/components/ui/Modal';
 import { BotaoPrimario, BotaoSecundario, Campo, Selo, cartaoStyle, inputClasse, inputStyle } from '@/components/ui/form';
 
@@ -37,6 +38,11 @@ export default function PainelPendencia({ pendencia, checklist }: { pendencia: P
   const { data: acoes } = useAcoesPendencia(ativa ? pendencia.id : undefined, pendencia.atualizadaEm);
   const [escolhida, setEscolhida] = useState<AcaoFluxo | null>(null);
   const [separando, setSeparando] = useState(false);
+  const [transferindo, setTransferindo] = useState(false);
+  const { data: meusSetores } = useMeusSetores();
+  // mesma regra de arrastar no quadro: quem executa no setor do card (não depende das ações do fluxo)
+  const podeTransferir =
+    ativa && pendencia.status !== 'EM_REVISAO' && !!meusSetores?.some((s) => s.id === pendencia.setorAtual.id && s.nivel === 'EXECUTAR');
   // mesma regra do quadro: pendência única com problema, para quem decide no setor
   const podeSeparar =
     ativa && pendencia.parte === 'GERAL' && pendencia.status !== 'EM_REVISAO' && !!acoes?.length && pendencia.motivo !== MOTIVO_SEM_PROBLEMA;
@@ -121,7 +127,22 @@ export default function PainelPendencia({ pendencia, checklist }: { pendencia: P
             </div>
           </div>
         )}
-        {ativa && acoes && acoes.length === 0 && pendencia.status !== 'EM_REVISAO' && (
+        {podeTransferir && (
+          <button
+            type="button"
+            onClick={() => setTransferindo(true)}
+            className="w-full flex items-center justify-between px-3 py-2 rounded-md text-[12px] font-medium text-left"
+            style={{ background: 'transparent', color: 'var(--text-1)', border: '1px solid var(--border)' }}
+            title="Passa o card para outro setor (o mesmo que arrastar no quadro)"
+            data-testid="transferir-abrir"
+          >
+            <span>
+              <i className="ri-arrow-left-right-line" /> Transferir para outro setor
+            </span>
+            <span className="text-[11px] opacity-80">escolher</span>
+          </button>
+        )}
+        {ativa && !podeTransferir && acoes && acoes.length === 0 && pendencia.status !== 'EM_REVISAO' && (
           <p className="text-[11px]" style={{ color: 'var(--text-3)' }}>
             Aguardando {pendencia.setorAtual.name} — você não tem ação neste setor.
           </p>
@@ -134,6 +155,15 @@ export default function PainelPendencia({ pendencia, checklist }: { pendencia: P
       </div>
 
       <LinhaDoTempo pendencia={pendencia} />
+
+      {transferindo && (
+        <TransferirPendencia
+          pendencia={pendencia}
+          checklistId={checklistId}
+          setorPreenchimentoId={checklist.versao.modelo.setorPreenchimento?.id}
+          onClose={() => setTransferindo(false)}
+        />
+      )}
 
       {separando && (
         <SepararPendencia pendencia={pendencia} checklistId={checklistId} referencia={checklist.referencia} onClose={() => setSeparando(false)} />

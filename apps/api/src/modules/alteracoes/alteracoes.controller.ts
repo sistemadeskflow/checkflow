@@ -18,6 +18,7 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
+import { AcessosService } from '../acessos/acessos.service';
 import { AlteracoesService } from './alteracoes.service';
 import {
   ApagarArquivosRevisaoDto,
@@ -37,6 +38,7 @@ export class AlteracoesController {
   constructor(
     private readonly alteracoes: AlteracoesService,
     private readonly pastaRevisao: PastaRevisaoService,
+    private readonly acessos: AcessosService,
   ) {}
 
   @SkipThrottle()
@@ -65,7 +67,8 @@ export class AlteracoesController {
 
   /** Cria a pasta da revisão (REV1, "alteracao 07-12-26") dentro da pasta das alterações da OP. */
   @Post('checklists/:id/alteracoes/pasta')
-  criarPasta(@Param('id', ParseUUIDPipe) id: string, @Body() dto: PastaRevisaoDto) {
+  async criarPasta(@Param('id', ParseUUIDPipe) id: string, @Body() dto: PastaRevisaoDto, @CurrentUser() user: AuthenticatedUser) {
+    await this.acessos.exigirPermissao(user, 'gerenciaArquivos');
     return this.pastaRevisao.criar(id, dto.nome);
   }
 
@@ -75,13 +78,15 @@ export class AlteracoesController {
    */
   @Post('checklists/:id/alteracoes/arquivos')
   @ApiConsumes('multipart/form-data')
-  enviarArquivos(@Param('id', ParseUUIDPipe) id: string, @Query() dto: PastaRevisaoDto, @Req() req: Request) {
+  async enviarArquivos(@Param('id', ParseUUIDPipe) id: string, @Query() dto: PastaRevisaoDto, @Req() req: Request, @CurrentUser() user: AuthenticatedUser) {
+    await this.acessos.exigirPermissao(user, 'gerenciaArquivos');
     return this.pastaRevisao.enviar(id, dto.nome, req);
   }
 
   /** Apaga arquivos enviados por engano da pasta da revisão (só arquivos, pelo nome exato). */
   @Post('checklists/:id/alteracoes/arquivos/apagar')
-  apagarArquivos(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ApagarArquivosRevisaoDto) {
+  async apagarArquivos(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ApagarArquivosRevisaoDto, @CurrentUser() user: AuthenticatedUser) {
+    await this.acessos.exigirPermissao(user, 'gerenciaArquivos');
     return this.pastaRevisao.apagar(id, dto.nome, dto.arquivos);
   }
 

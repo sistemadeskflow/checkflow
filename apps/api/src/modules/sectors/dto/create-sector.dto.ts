@@ -30,4 +30,9 @@ export class CreateSectorDto {
   @IsOptional()
   @IsBoolean()
   marcaServicos?: boolean;
+
+  @ApiPropertyOptional({ description: 'Quem executa neste setor cria a pasta da revisão na rede, envia e apaga arquivos' })
+  @IsOptional()
+  @IsBoolean()
+  gerenciaArquivos?: boolean;
 }

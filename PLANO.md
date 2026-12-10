@@ -570,3 +570,21 @@ Controle do que foi informado ao cliente: a pré anota um problema (imagem em ba
 - **API e dados:**
   - `POST` e `DELETE /checklists/:id/servicos/:servicoId/realizado`.
   - Tabela `servicos_realizados`, uma marca por serviço da OP, que guarda o nome do serviço no momento. Coluna `sectors.marcaServicos`. Migração `20261208180000_servico_realizado`.
+
+## 25. Transferir para outro setor (10/12/2026)
+
+- Os botões de decisão do card vêm das ações do Fluxo, que dependem do setor e do status. Com isso, a Recepção (sem ação de encaminhar) e qualquer card "Aguardando arquivo" podiam ficar sem botão para mandar a outro setor.
+- O painel da OP ganhou **"Transferir para outro setor"**: lista todos os setores, com comentário e "Precisa avisar o cliente". É o mesmo que arrastar no quadro (`POST /pendencias/:id/mover`): só quem executa no setor do card; não aparece com o checklist sendo refeito.
+
+## 26. Excluir OP em uso e tempo real (10/12/2026)
+
+- **Quem exclui:** Administrador e Gestor. Antes de excluir, o modal mostra quem está com a OP na tela (e quem está preenchendo), os trabalhos em andamento e os setores que serão avisados.
+- **OP em uso por outra pessoa:** é preciso marcar "Excluir mesmo assim". A API também barra: `DELETE /checklists/:id` responde 409 sem `?confirmar=1`. Consulta: `GET /checklists/:id/em-uso`.
+- **Para quem estava nela:** a tela vira "A OP X foi excluída por Y". Os setores com pendência ou fila recebem notificação, e a exclusão fica na auditoria.
+- **Tempo real:** cards e OPs se atualizam sozinhos em todas as telas. Ao voltar de uma queda de rede, a tela recarrega os dados. Salvar e concluir o preenchimento também avisam as outras telas. Configurações (setores, fluxo) ainda não são transmitidas.
+
+## 27. Permissões por setor: arquivos da revisão e aviso ao cliente (10/12/2026)
+
+- **Arquivos da pasta da revisão** (criar a pasta, enviar, apagar): só quem executa num setor com "Mexe nos arquivos da revisão" em Configurações › Setores (já vem em Recepção e Pré-impressão), além da gestão. Para os demais, o bloco some da tela de registrar alteração.
+- **Mandar e-mail/WhatsApp ao cliente** (`POST /checklists/:id/notify-client`): só quem executa num setor com "Avisa o cliente", além da gestão. Para os demais, o botão "Avisar cliente" some.
+- **API e dados:** `AcessosService.exigirPermissao`; coluna `sectors.gerenciaArquivos` (migração `20261210120000_setor_gerencia_arquivos`).

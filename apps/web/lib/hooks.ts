@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api';
+import { useAuth } from './auth';
 import { getSocket } from './socket';
 import type { OrcadoDaOp } from './orcado';
 import type { AprovacaoCliente, AprovacoesDaOp, MeioAprovacao, ResultadoAprovacao } from './aprovacao';
@@ -52,13 +53,31 @@ export function useTempoReal(ativo: boolean) {
       queryClient.invalidateQueries({ queryKey: ['pendencias'] });
       queryClient.invalidateQueries({ queryKey: ['alteracoes'] });
       queryClient.invalidateQueries({ queryKey: ['linha-tempo', checklistId] });
+      queryClient.invalidateQueries({ queryKey: ['avisos', checklistId] });
     }
+    // voltou a conexão (rede, API reiniciada): recarrega o que mudou enquanto estava fora
+    let caiu = false;
+    let tentar: ReturnType<typeof setTimeout> | undefined;
+    function aoConectar() {
+      if (caiu) queryClient.invalidateQueries();
+      caiu = false;
+    }
+    function aoCair(motivo: string) {
+      caiu = true;
+      // recusada pelo servidor: o socket.io não tenta de novo sozinho
+      if (motivo === 'io server disconnect') tentar = setTimeout(() => socket.connect(), 5_000);
+    }
+    socket.on('connect', aoConectar);
+    socket.on('disconnect', aoCair);
     function aoNotificar() {
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
     }
     socket.on('checklist:atualizado', aoAtualizar);
     socket.on('notification:new', aoNotificar);
     return () => {
+      clearTimeout(tentar);
+      socket.off('connect', aoConectar);
+      socket.off('disconnect', aoCair);
       socket.off('checklist:atualizado', aoAtualizar);
       socket.off('notification:new', aoNotificar);
     };
@@ -192,9 +211,61 @@ export function useSalvarFicha(checklistId: string) {
 export function useExcluirChecklist() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => api.delete(`/checklists/${id}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['checklists'] }),
+    mutationFn: ({ id, confirmar }: { id: string; confirmar: boolean }) => api.delete(`/checklists/${id}${confirmar ? '?confirmar=1' : ''}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['checklists'] });
+      queryClient.invalidateQueries({ queryKey: ['pendencias'] });
+      queryClient.invalidateQueries({ queryKey: ['alteracoes'] });
+    },
   });
+}
+
+export interface UsoDaOp {
+  emUso: boolean;
+  pessoas: { nome: string; setor: string | null; preenchendo: boolean }[];
+  trabalhos: string[];
+  setores: SetorRef[];
+}
+
+/** Quem está usando a OP agora (só Admin/Gestor) — sempre fresco, consultado ao excluir. */
+export function useUsoDaOp(id: string) {
+  return useQuery({
+    queryKey: ['uso-op', id],
+    queryFn: () => api.get<UsoDaOp>(`/checklists/${id}/em-uso`),
+    refetchInterval: 3_000,
+    staleTime: 0,
+    gcTime: 0,
+  });
+}
+
+/** Diz aos outros que esta tela está na OP (e se está preenchendo); refaz ao reconectar. */
+export function usePresencaOp(checklistId: string, preenchendo: boolean) {
+  useEffect(() => {
+    const socket = getSocket();
+    const entrar = () => socket.emit('op:entrar', { checklistId, preenchendo });
+    if (socket.connected) entrar();
+    socket.on('connect', entrar);
+    return () => {
+      socket.off('connect', entrar);
+      if (socket.connected) socket.emit('op:sair', { checklistId });
+    };
+  }, [checklistId, preenchendo]);
+}
+
+/** A OP aberta nesta tela foi excluída por alguém? */
+export function useOpExcluida(checklistId: string) {
+  const [excluida, setExcluida] = useState<{ checklistId: string; referencia: string; por: string } | null>(null);
+  useEffect(() => {
+    const socket = getSocket();
+    const ao = (e: { checklistId: string; referencia: string; por: string }) => {
+      if (e.checklistId === checklistId) setExcluida(e);
+    };
+    socket.on('checklist:excluido', ao);
+    return () => {
+      socket.off('checklist:excluido', ao);
+    };
+  }, [checklistId]);
+  return excluida?.checklistId === checklistId ? excluida : null;
 }
 
 // ─── Banco mestre (igual ao Deskflow) ──────────────────────────────────────────
@@ -295,7 +366,7 @@ export function useMoverPendencia() {
   const queryClient = useQueryClient();
   const chave = ['pendencias', 'ativas'];
   return useMutation({
-    mutationFn: ({ pendencia, setor, comentario, avisarCliente }: { pendencia: PendenciaResumo; setor: SetorRef; comentario?: string; avisarCliente?: boolean }) =>
+    mutationFn: ({ pendencia, setor, comentario, avisarCliente }: { pendencia: Pick<PendenciaResumo, 'id' | 'atualizadaEm' | 'status' | 'checklistId'>; setor: SetorRef; comentario?: string; avisarCliente?: boolean }) =>
       api.post(`/pendencias/${pendencia.id}/mover`, { setorId: setor.id, comentario, avisarCliente: avisarCliente || undefined, versao: pendencia.atualizadaEm }),
     onMutate: async ({ pendencia, setor, avisarCliente }) => {
       await queryClient.cancelQueries({ queryKey: chave });
@@ -458,6 +529,16 @@ export function useMeusSetores() {
     queryKey: ['acessos', 'meus-setores'],
     queryFn: () => api.get<(SetorRef & { nivel: NivelAcessoSetor })[]>('/acessos/meus-setores'),
   });
+}
+
+/** Gestão, ou quem executa num setor marcado com a permissão em Configurações › Setores. */
+export function usePermissaoSetor(permissao: 'avisaCliente' | 'gerenciaArquivos') {
+  const { user } = useAuth();
+  const { data: setores } = useSectors();
+  const { data: meus } = useMeusSetores();
+  if (user?.role === 'ADMIN' || user?.role === 'GESTOR') return true;
+  const executo = new Set(meus?.filter((s) => s.nivel === 'EXECUTAR').map((s) => s.id));
+  return !!setores?.some((s) => s[permissao] && executo.has(s.id));
 }
 
 export function useUsers() {

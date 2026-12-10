@@ -27,7 +27,8 @@ export interface CampoAcao {
 /** Aviso a disparar DEPOIS do commit (notificação + tempo real). */
 export interface Aviso {
   setorId: string;
-  checklistId: string;
+  /** null = OP que não existe mais (excluída) */
+  checklistId: string | null;
   tipo: string;
   mensagem: string;
 }
@@ -831,7 +832,7 @@ export class PendenciasService {
       await this.notifications.notifySetor(a.setorId, a.checklistId, a.tipo, a.mensagem, autorId);
     }
     for (const checklistId of new Set(avisos.map((a) => a.checklistId))) {
-      this.realtime.emitChecklistAtualizado(checklistId);
+      if (checklistId) this.realtime.emitChecklistAtualizado(checklistId);
     }
   }
 

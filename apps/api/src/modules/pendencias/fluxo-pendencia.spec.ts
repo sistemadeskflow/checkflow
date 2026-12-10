@@ -21,7 +21,7 @@ import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 
 describe('Recepção → fila → preenchimento → pendência entre setores (integração)', () => {
   const db = prisma as unknown as PrismaService;
-  const realtime = { emitNotification: jest.fn(), emitChecklistAtualizado: jest.fn() } as unknown as RealtimeGateway;
+  const realtime = { emitNotification: jest.fn(), emitChecklistAtualizado: jest.fn(), emitChecklistExcluido: jest.fn(), quemEstaNaOp: jest.fn().mockResolvedValue([]) } as unknown as RealtimeGateway;
   const mail = { send: jest.fn() } as unknown as MailService;
   const auditLog = new AuditLogService(db);
   const acessos = new AcessosService(db, auditLog);
@@ -452,7 +452,16 @@ describe('Recepção → fila → preenchimento → pendência entre setores (in
     await checklists.notificarCliente(ck.id, { channel: 'WHATSAPP', message: 'Recebemos sua OP' }, recepcao);
     expect((await prisma.checklist.findUniqueOrThrow({ where: { id: ck.id } })).lastNotifiedChannel).toBe('WHATSAPP');
     expect(await checklists.avisosEnviados(ck.id)).toHaveLength(1);
+    // só setor que fala com o cliente (Configurações › Setores); a gestão sempre pode
+    await expect(checklists.notificarCliente(ck.id, { channel: 'WHATSAPP', message: 'x' }, pcp)).rejects.toThrow(/avisa o cliente/);
     await expect(checklists.notificarCliente(ck.id, { channel: 'EMAIL', message: 'Recebemos sua OP' }, recepcao)).rejects.toThrow(/e-mail/);
+  });
+
+  it('pasta da revisão: só Recepção, Pré-impressão e a gestão mexem; quem só visualiza não', async () => {
+    for (const u of [recepcao, pre, await createUser(Role.GESTOR)]) await expect(acessos.exigirPermissao(u, 'gerenciaArquivos')).resolves.toBeUndefined();
+    await expect(acessos.exigirPermissao(pcp, 'gerenciaArquivos')).rejects.toThrow(/mexe nos arquivos/);
+    await darAcesso(pcp.id, c.pre.id, 'VISUALIZAR');
+    await expect(acessos.exigirPermissao(pcp, 'gerenciaArquivos')).rejects.toThrow(ForbiddenException);
   });
 
   it('ficha técnica com elementos dinâmicos: salva, substitui a lista, e vira cópia na rodada concluída', async () => {

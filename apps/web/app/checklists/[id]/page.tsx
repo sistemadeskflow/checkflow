@@ -10,6 +10,7 @@ import ChecklistFillModal from "@/components/checklist/ChecklistFillModal";
 import FichaTecnicaForm, {
   fichaParaEdicao,
 } from "@/components/checklist/FichaTecnicaForm";
+import ExcluirOp from "@/components/checklist/ExcluirOp";
 import EnderecoRede from "@/components/checklist/EnderecoRede";
 import HistoricoCorrecoes from "@/components/checklist/HistoricoCorrecoes";
 import ImagensChecklist from "@/components/checklist/ImagensChecklist";
@@ -28,8 +29,9 @@ import {
   useAssumir,
   useAvisosEnviados,
   useChecklist,
-  useExcluirChecklist,
   useLiberar,
+  useOpExcluida,
+  usePresencaOp,
 } from "@/lib/hooks";
 import { STATUS_CHECKLIST, dataHora } from "@/lib/rotulos";
 import type { ChecklistDetalhe, Rodada } from "@/lib/types";
@@ -44,6 +46,9 @@ export default function ChecklistDetalhePage({
   const { id } = use(params);
   const { preencher } = use(searchParams);
   const { data: checklist, isLoading, error } = useChecklist(id);
+  // apagada por alguém com esta tela aberta (ou link de OP que não existe mais)
+  const excluida = useOpExcluida(id);
+  const naoExiste = !!excluida || (error instanceof ApiError && error.status === 404);
 
   return (
     <AppShell
@@ -61,8 +66,41 @@ export default function ChecklistDetalhePage({
       }
     >
       {isLoading && <p style={{ color: "var(--text-3)" }}>Carregando...</p>}
-      {error && <p style={{ color: "var(--c-err)" }}>{error.message}</p>}
-      {checklist && (
+      {naoExiste && (
+        <div
+          className="p-6 rounded-lg text-center space-y-2 max-w-lg mx-auto mt-8"
+          style={cartaoStyle}
+          data-testid="op-excluida"
+        >
+          <i
+            className="ri-delete-bin-line text-3xl"
+            style={{ color: "var(--c-err)" }}
+          />
+          <p
+            className="text-[15px] font-semibold"
+            style={{ color: "var(--text-1)" }}
+          >
+            {excluida
+              ? `A OP ${excluida.referencia} foi excluída por ${excluida.por}`
+              : "Esta OP não existe mais"}
+          </p>
+          <p className="text-[12px]" style={{ color: "var(--text-2)" }}>
+            O que não tinha sido salvo se perdeu. O registro fica na linha do
+            tempo e na auditoria.
+          </p>
+          <Link
+            href="/checklists"
+            className="inline-block text-[13px]"
+            style={{ color: "var(--accent)" }}
+          >
+            Ver todas as OPs
+          </Link>
+        </div>
+      )}
+      {error && !naoExiste && (
+        <p style={{ color: "var(--c-err)" }}>{error.message}</p>
+      )}
+      {checklist && !naoExiste && (
         <Conteudo
           checklist={checklist}
           abrirPreenchimento={preencher === "1"}
@@ -95,6 +133,7 @@ function Conteudo({
     v ? setAbriu(true) : (setAbriu(false), setFechou(true));
   const [corrigindo, setCorrigindo] = useState(false);
   const ultima = checklist.rodadas[checklist.rodadas.length - 1];
+  usePresencaOp(checklist.id, preenchendo || corrigindo);
   const [vendoId, setVendoId] = useState<string | null>(null);
   const vendo =
     checklist.rodadas.find((r) => r.id === vendoId) ??
@@ -106,29 +145,13 @@ function Conteudo({
 
   const erro = (padrao: string) => (err: unknown) =>
     toast.error(err instanceof ApiError ? err.message : padrao);
-  const excluir = useExcluirChecklist();
+  const [excluindo, setExcluindo] = useState(false);
   const podeExcluir = user?.role === "ADMIN" || user?.role === "GESTOR";
   // ficha salva, para o comparativo com o orçado (sem ficha ainda: compara só os dados da OP)
   const fichaSalva = useMemo(
     () => (checklist.ficha ? fichaParaEdicao(checklist.ficha) : null),
     [checklist.ficha],
   );
-
-  function excluirOp() {
-    if (
-      !confirm(
-        `Excluir a OP ${checklist.referencia}?\n\nApaga a ficha, as rodadas, pendências e avisos desta OP. Não dá para desfazer (fica registrado na auditoria).`,
-      )
-    )
-      return;
-    excluir.mutate(checklist.id, {
-      onSuccess: () => {
-        toast.success(`OP ${checklist.referencia} excluída`);
-        router.replace("/checklists");
-      },
-      onError: erro("Erro ao excluir OP"),
-    });
-  }
 
   function fecharPreenchimento() {
     setPreenchendo(false);
@@ -144,7 +167,7 @@ function Conteudo({
             ? () => setCorrigindo(true)
             : undefined
         }
-        onExcluir={podeExcluir ? excluirOp : undefined}
+        onExcluir={podeExcluir ? () => setExcluindo(true) : undefined}
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
@@ -303,6 +326,14 @@ function Conteudo({
         </aside>
       </div>
 
+      {excluindo && (
+        <ExcluirOp
+          id={checklist.id}
+          referencia={checklist.referencia}
+          onClose={() => setExcluindo(false)}
+          onExcluida={() => router.replace("/checklists")}
+        />
+      )}
       {preenchendo && aberta && (
         <ChecklistFillModal
           checklist={checklist}

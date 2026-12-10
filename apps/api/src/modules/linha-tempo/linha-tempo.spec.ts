@@ -108,7 +108,7 @@ describe('Linha do tempo — integração', () => {
   const db = prisma as unknown as PrismaService;
   const realtime = {
     emitNotification: jest.fn(),
-    emitChecklistAtualizado: jest.fn(),
+    emitChecklistAtualizado: jest.fn(), emitChecklistExcluido: jest.fn(), quemEstaNaOp: jest.fn().mockResolvedValue([]),
   } as unknown as RealtimeGateway;
   const auditLog = new AuditLogService(db);
   const acessos = new AcessosService(db, auditLog);

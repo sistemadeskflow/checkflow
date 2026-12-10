@@ -21,6 +21,11 @@ const MARCA = {
     icone: 'ri-checkbox-multiple-line',
     dica: 'Quem executa neste setor tica, na página da OP, que a prova montada, o InSite… foram feitos',
   },
+  gerenciaArquivos: {
+    texto: 'Mexe nos arquivos da revisão',
+    icone: 'ri-folder-settings-line',
+    dica: 'Quem executa neste setor cria a pasta da revisão na rede, envia e apaga arquivos dela',
+  },
   registraAprovacao: {
     texto: 'Registra aprovação do cliente',
     icone: 'ri-shield-check-line',
@@ -106,7 +111,7 @@ export default function SetoresPage() {
                 </div>
               </div>
               <div className="ml-auto mr-2 flex flex-col gap-1">
-                {(['avisaCliente', 'registraAprovacao', 'marcaServicos'] as const).map((campo) => (
+                {(['avisaCliente', 'registraAprovacao', 'marcaServicos', 'gerenciaArquivos'] as const).map((campo) => (
                   <label
                     key={campo}
                     className="flex items-center gap-2 text-[12px] cursor-pointer select-none"

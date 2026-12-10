@@ -144,6 +144,8 @@ model Sector {
   avisaCliente      Boolean  @default(false)
   /// quem executa neste setor marca os serviços da OP como realizados (prova montada, InSite…)
   marcaServicos     Boolean  @default(false)
+  /// quem executa neste setor cria a pasta da revisão na rede, envia e apaga arquivos dela
+  gerenciaArquivos  Boolean  @default(false)
   createdAt         DateTime @default(now())
 
   users   User[]

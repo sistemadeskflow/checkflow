@@ -9,6 +9,14 @@ import { DefinirAcessosDto } from './dto/definir-acessos.dto';
 export const ACESSO_TOTAL: Role[] = [Role.ADMIN, Role.GESTOR];
 
 type Nivel = NivelAcessoSetor | null;
+/** Permissões por setor, marcadas em Configurações › Setores. */
+export type PermissaoSetor = 'avisaCliente' | 'gerenciaArquivos';
+
+const O_QUE_FAZ: Record<PermissaoSetor, string> = {
+  avisaCliente: 'avisa o cliente',
+  gerenciaArquivos: 'mexe nos arquivos da pasta da revisão',
+};
+
 type Quem = Pick<AuthenticatedUser, 'id' | 'role'>;
 
 /**
@@ -60,6 +68,23 @@ export class AcessosService {
   /** Ids dos setores em que o usuário pode agir. */
   async setoresExecutaveis(user: Quem): Promise<string[]> {
     return (await this.setoresDoUsuario(user)).filter((s) => s.nivel === NivelAcessoSetor.EXECUTAR).map((s) => s.id);
+  }
+
+  /** Barra quem não executa em nenhum setor marcado com a permissão (a gestão sempre pode). */
+  async exigirPermissao(user: Quem, permissao: PermissaoSetor) {
+    if (ACESSO_TOTAL.includes(user.role)) return;
+    const ids = await this.setoresExecutaveis(user);
+    const liberados = await this.prisma.sector.findMany({
+      where: { [permissao]: true },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    });
+    if (liberados.some((s) => ids.includes(s.id))) return;
+    throw new ForbiddenException(
+      liberados.length
+        ? `Só quem executa em ${liberados.map((s) => s.name).join(' ou ')} ${O_QUE_FAZ[permissao]}`
+        : `Nenhum setor está liberado: ninguém ${O_QUE_FAZ[permissao]} (Configurações › Setores)`,
+    );
   }
 
   /** Para a tela do administrador: acessos configurados do usuário (sem o setor próprio). */

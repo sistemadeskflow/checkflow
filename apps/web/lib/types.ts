@@ -46,6 +46,8 @@ export interface Sector extends SetorRef {
   avisaCliente: boolean;
   /** quem executa no setor marca os serviços da OP como realizados */
   marcaServicos: boolean;
+  /** quem executa no setor cria a pasta da revisão na rede, envia e apaga arquivos */
+  gerenciaArquivos: boolean;
   _count?: { users: number };
 }
 

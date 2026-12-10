@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, apiUrl, ApiError } from "@/lib/api";
+import { usePermissaoSetor } from "@/lib/hooks";
 
 const inputStyle = {
   background: "var(--bg-2)",
@@ -66,6 +67,7 @@ export default function PastaDaRevisao({
   pastaAtual: string;
   onPasta: (caminho: string) => void;
 }) {
+  const podeMexer = usePermissaoSetor("gerenciaArquivos");
   const [nome, setNome] = useState("");
   const [criando, setCriando] = useState(false);
   const [criada, setCriada] = useState<{ nome: string; pasta: string } | null>(null);
@@ -159,6 +161,8 @@ export default function PastaDaRevisao({
       if (seletor.current) seletor.current.value = "";
     }
   }
+
+  if (!podeMexer) return null;
 
   return (
     <div className="mt-2 space-y-2" data-testid="pasta-revisao">

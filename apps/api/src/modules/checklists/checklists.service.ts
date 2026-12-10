@@ -387,6 +387,7 @@ export class ChecklistsService {
 
     await this.pendencias.despachar(avisos, user.id);
     this.realtime.emitChecklistAtualizado(id);
+    this.realtime.emitChecklistAtualizado(id);
     await this.auditLog.log({
       actor: user,
       action: 'RODADA_CONCLUIDA',
@@ -407,6 +408,7 @@ export class ChecklistsService {
     dto: NotifyClientDto,
     user: AuthenticatedUser,
   ) {
+    await this.acessos.exigirPermissao(user, 'avisaCliente');
     const checklist = await this.prisma.checklist.findUnique({
       where: { id },
       include: { client: { include: CONTATOS } },
@@ -488,7 +490,9 @@ export class ChecklistsService {
         `Este checklist está com ${rodada.responsavel?.name ?? 'outra pessoa'}`,
       );
     }
-    return this.prisma.$transaction((tx) => this.gravarFicha(tx, id, dto));
+    const ficha = await this.prisma.$transaction((tx) => this.gravarFicha(tx, id, dto));
+    this.realtime.emitChecklistAtualizado(id);
+    return ficha;
   }
 
   private async gravarFicha(
@@ -731,27 +735,82 @@ export class ChecklistsService {
     return (id: string) => mapa.get(id) ?? id;
   }
 
-  /** Exclui a OP com todo o histórico (rodadas, ficha, pendências, avisos). Fica na auditoria. */
-  async excluir(id: string, user: AuthenticatedUser) {
-    const checklist = await this.prisma.checklist.findUnique({
+  /**
+   * Quem está usando a OP agora: com a tela aberta, com a rodada assumida ou executando uma REV.
+   * `setores` = onde ela tem pendência ativa ou está na fila (só informação, não impede).
+   */
+  async emUso(id: string, user: Pick<AuthenticatedUser, 'id'>) {
+    const c = await this.prisma.checklist.findUnique({
       where: { id },
-      include: { client: { select: { name: true } } },
-    });
-    if (!checklist) throw new NotFoundException('Checklist não encontrado');
-    await this.prisma.checklist.delete({ where: { id } });
-    await this.auditLog.log({
-      actor: user,
-      action: 'CHECKLIST_DELETED',
-      entityType: 'Checklist',
-      entityId: id,
-      entitySnapshot: {
-        code: checklist.referencia,
-        name: checklist.client.name,
-        status: checklist.status,
-        numero: checklist.numero,
+      select: {
+        rodadas: { where: { concluidaEm: null }, select: { setor: SETOR, responsavel: PESSOA } },
+        pendencias: { where: { status: { in: STATUS_ATIVOS } }, select: { setorAtual: SETOR } },
+        alteracoes: { where: { status: 'EM_EXECUCAO' }, select: { numero: true, responsavel: PESSOA } },
       },
     });
+    if (!c) throw new NotFoundException('Checklist não encontrado');
+    const pessoas = (await this.realtime.quemEstaNaOp(id))
+      .filter((p) => p.userId !== user.id)
+      .map(({ nome, setor, preenchendo }) => ({ nome, setor, preenchendo }));
+    const trabalhos = [
+      ...c.rodadas
+        .filter((r) => r.responsavel && r.responsavel.id !== user.id)
+        .map((r) => `${r.responsavel!.name} está com o checklist (${r.setor.name})`),
+      ...c.alteracoes
+        .filter((a) => a.responsavel && a.responsavel.id !== user.id)
+        .map((a) => `${a.responsavel!.name} está executando a REV${a.numero}`),
+    ];
+    const setores = new Map([...c.rodadas.map((r) => r.setor), ...c.pendencias.map((p) => p.setorAtual)].map((x) => [x.id, x]));
+    return { emUso: pessoas.length > 0 || trabalhos.length > 0, pessoas, trabalhos, setores: [...setores.values()] };
+  }
+
+  /** Exclui a OP com todo o histórico. Só Admin/Gestor (controller). Em uso por outra pessoa: exige `confirmado`. */
+  async excluir(id: string, user: AuthenticatedUser, confirmado = false) {
+    const uso = await this.emUso(id, user);
+    if (uso.emUso && !confirmado) {
+      const quem = [
+        ...uso.trabalhos,
+        ...uso.pessoas.map((p) => `${p.nome} está com a OP aberta${p.preenchendo ? ', preenchendo' : ''}`),
+      ];
+      throw new ConflictException(`OP em uso: ${quem.join('; ')}. Confirme para excluir mesmo assim.`);
+    }
+    // junto na transação: nunca some uma OP sem ficar registrado quem apagou
+    const checklist = await this.prisma.$transaction(async (tx) => {
+      const c = await tx.checklist.findUnique({
+        where: { id },
+        include: { client: { select: { name: true } } },
+      });
+      if (!c) throw new NotFoundException('Checklist não encontrado');
+      const { count } = await tx.checklist.deleteMany({ where: { id } });
+      if (!count) throw new NotFoundException('Checklist não encontrado');
+      await tx.auditLog.create({
+        data: {
+          actorId: user.id,
+          actorName: user.name,
+          action: 'CHECKLIST_DELETED',
+          entityType: 'Checklist',
+          entityId: id,
+          entitySnapshot: {
+            code: c.referencia,
+            name: c.client.name,
+            status: c.status,
+            numero: c.numero,
+          },
+        },
+      });
+      return c;
+    });
+    this.realtime.emitChecklistExcluido(id, checklist.referencia, user.name);
     this.realtime.emitChecklistAtualizado(id);
+    await this.pendencias.despachar(
+      uso.setores.map((s) => ({
+        setorId: s.id,
+        checklistId: null,
+        tipo: 'OP_EXCLUIDA',
+        mensagem: `OP ${checklist.referencia} (${checklist.client.name}) foi excluída por ${user.name}`,
+      })),
+      user.id,
+    );
     return { success: true };
   }
 
